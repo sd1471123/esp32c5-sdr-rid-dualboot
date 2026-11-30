@@ -7,16 +7,16 @@
 <table width="100%">
 <thead>
 <tr>
-<th width="29.5%" align="center">手持成品（正面）</th>
+<th width="29.6%" align="center">手持成品（正面）</th>
 <th width="32.1%" align="center">手持背面</th>
-<th width="38.4%" align="center">裸板</th>
+<th width="38.3%" align="center">裸板</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td width="29.5%" align="center"><img src="docs/photos/device-handheld.png" width="100%" alt="手持成品，屏幕显示 5.8 GHz 频谱"></td>
+<td width="29.6%" align="center"><img src="docs/photos/device-handheld.png" width="100%" alt="手持成品，屏幕显示 5.8 GHz 频谱"></td>
 <td width="32.1%" align="center"><img src="docs/photos/device-handheld-back.png" width="100%" alt="手持成品背面，3D 打印外壳、天线与充放电模块"></td>
-<td width="38.4%" align="center"><img src="docs/photos/device-board.png" width="100%" alt="裸板正面，ESP32-C5 + ST7789 屏 + 5 个按键"><br><img src="docs/photos/device-board-back.png" width="100%" alt="裸板背面，5×7 洞洞板、杜邦线走线与 21700 电池"></td>
+<td width="38.3%" align="center"><img src="docs/photos/device-board.png" width="100%" alt="裸板正面，ESP32-C5 + ST7789 屏 + 5 个按键"><br><img src="docs/photos/device-board-back.png" width="100%" alt="裸板背面，5×7 洞洞板、杜邦线走线与 21700 电池"></td>
 </tr>
 <tr>
 <td>3D打印外壳 + 双频天线，屏幕跑 SDR 频谱（ch120 / 5600 MHz）</td>
