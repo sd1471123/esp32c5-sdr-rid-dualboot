@@ -122,15 +122,16 @@ static esp_err_t del_save(void) {
 }
 
 // 记录开关持久化：用户每拨一次就落 NVS，下次上电沿用上次的选择。
-// 出厂/擦除后没有这个键 ⇒ 默认关闭，符合「不授时就不写记录」的原则。
+// 出厂/擦除后没有这个键 ⇒ 默认开启：历史记录页的数据源就是这里，
+// 默认关着的话用户看到的是「永远空」，很容易被误判成固件坏了。
 static bool en_load(void) {
 #ifdef CRID_LOG_HOST_TEST
     return false;
 #else
     nvs_handle_t h;
     uint8_t v = 0;
-    if (nvs_open(DEL_NS, NVS_READONLY, &h) != ESP_OK) return false;
-    if (nvs_get_u8(h, EN_KEY, &v) != ESP_OK) v = 0;
+    if (nvs_open(DEL_NS, NVS_READONLY, &h) != ESP_OK) return true;
+    if (nvs_get_u8(h, EN_KEY, &v) != ESP_OK) v = 1;
     nvs_close(h);
     return v != 0;
 #endif
@@ -340,7 +341,7 @@ esp_err_t crid_log_init(void) {
     }
     s_gen = m.gen;
     del_load();     // 先载入墓碑，后面重建目标表时才知道哪些记录已被删掉
-    s_enabled = en_load();   // 沿用上次用户拨的开关；没有记录则默认关闭
+    s_enabled = en_load();   // 沿用上次用户拨的开关；NVS 里没有记录则默认开启
 
     s_mux = xSemaphoreCreateMutex();
     s_q   = xQueueCreate(QUEUE_LEN, sizeof(crid_log_rec_t));
@@ -426,8 +427,9 @@ esp_err_t crid_log_init(void) {
 #endif
 
     s_ready = true;
-    ESP_LOGI(TAG, "轨迹日志就绪：%u 扇区 / %u 条容量，已存 %u 条，写指针 %u/%u",
-             s_secs, (unsigned)capacity(), (unsigned)s_count, s_wsec, s_wslot);
+    ESP_LOGI(TAG, "轨迹日志就绪：%u 扇区 / %u 条容量，已存 %u 条，写指针 %u/%u，记录开关=%s",
+             s_secs, (unsigned)capacity(), (unsigned)s_count, s_wsec, s_wslot,
+             s_enabled ? "开" : "关");
     return ESP_OK;
 }
 
@@ -514,9 +516,31 @@ int crid_log_points(const uint8_t mac[6], uint32_t skip, uint32_t limit,
     uint32_t lim = limit < s_count ? limit : s_count;
     if (scan_max == 0 || scan_max > s_count) scan_max = s_count;
 
+    // 逐条 esp_partition_read 扫一整圈（4 MB / 6.5 万条）要一秒多，httpd 任务会被
+    // 拖死；改成按扇区整块读 + 缓存，一次请求最多 1024 次读。分配不到就退回逐条读。
+    uint8_t *buf = (uint8_t *)malloc(SECTOR_SIZE);
+    int cache_sec = -1;
+
     for (uint32_t i = 0; i < scan_max; i++) {
+        uint32_t abs = (na + cap - i) % cap;
+        uint16_t sec = (uint16_t)(abs / PER_SEC);
+        uint16_t slt = (uint16_t)(abs % PER_SEC);
         crid_log_rec_t r;
-        if (!read_abs((na + cap - i) % cap, &r)) continue;
+        bool ok;
+        if (buf != NULL) {
+            if (sec != cache_sec) {
+                if (esp_partition_read(s_part, sec_off(sec), buf, SECTOR_SIZE) != ESP_OK) {
+                    cache_sec = -1;
+                    continue;
+                }
+                cache_sec = sec;
+            }
+            memcpy(&r, buf + (size_t)slt * CRID_LOG_REC_SIZE, CRID_LOG_REC_SIZE);
+            ok = rec_live(&r);
+        } else {
+            ok = read_abs(abs, &r);
+        }
+        if (!ok) continue;
         if (mac != NULL && memcmp(r.mac, mac, 6) != 0) continue;
         hit++;
         // skip 之前的是"更新的一页"，直接数过去但不拷出来
@@ -526,6 +550,7 @@ int crid_log_points(const uint8_t mac[6], uint32_t skip, uint32_t limit,
             if (matched == NULL && n >= lim) break;
         }
     }
+    free(buf);
     if (matched != NULL) *matched = hit;
     return (int)n;
 }

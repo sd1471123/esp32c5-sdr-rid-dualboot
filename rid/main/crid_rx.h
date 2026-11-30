@@ -21,7 +21,11 @@
 extern "C" {
 #endif
 
-#define CRID_RX_MAX_TRACKS 8      // 最多同时追踪的无人机数量
+// 最多同时追踪的无人机数量。
+// 8 → 12：槽位里含 ODID_UAS_Data（约 0.5 KB/项），C5 跑起 AP+BLE 后空闲堆只有
+// 70 KB 左右，再往上加会让 /api/rx 的 cJSON（每目标约 30 个字段）把堆吃穿，
+// 所以这里只放到 12，同时 crid_web.c 的 httpd 栈相应提到 8 KB。
+#define CRID_RX_MAX_TRACKS 12
 
 // 协议类型（与接收端固件 crid_rx_types.h 保持一致）
 #define RX_PROTO_UNKNOWN   0

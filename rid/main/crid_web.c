@@ -332,7 +332,7 @@ static const char PAGE_HTML[] =
 "letter-spacing:0}"
 ".lghd .tog:after{content:'\\25BE';margin-left:4px;font-size:9px}"
 ".lghd.open .tog:after{content:'\\25B4'}"
-// 记录开关：默认关闭，用户拨一次就存进 NVS，授时不再自动打开它
+// 记录开关：默认开启，用户拨一次就存进 NVS，授时不再自动改它
 ".lgsw{margin-left:auto;flex:none;font-family:inherit;font-size:11.5px;font-weight:600;"
 "color:#9a6b00;background:#fff8e6;border:1px solid #f0d8a0;border-radius:12px;"
 "padding:2px 9px;cursor:pointer;letter-spacing:0}"
@@ -733,19 +733,18 @@ static const char PAGE_HTML[] =
 "</div>"
 "</div>"
 "<details class='tip'><summary>说明：记录了什么、能存多久、时间为什么不对</summary><div>"
-"<b>记录默认关闭</b>：设备没有 RTC，上电时时间是空的，先写下的条目只能记「上电计时」。"
-"所以固件上电<b>不会自动开始记录</b>，请在<b>授时成功</b>（页面顶部「运行模式」里那条状态变绿）之后再点开开关。"
-"开关<i>每拨一次就存进设备</i>，断电重启会沿用你上次的选择；想回到默认就在页面上关掉它。"
-"<br>授时<b>不会</b>替你打开记录，开关始终由你决定，看到「记录：开」才是真的在记。"
+"<b>记录默认开启</b>：上电就开始记，设备没有 RTC 时时间显示为「上电计时」，授时成功后自动变成真实时间。"
+"想不记就在目标列表上方点「记录：关」，开关<i>每拨一次就存进设备</i>，断电重启会沿用你上次的选择。"
+"<br>授时<b>不会</b>改这个开关，看到「记录：开」才是真的在记。"
 "<br>只有<b>接收模式</b>才写入。每个目标<b>最快 5 秒一条</b>，位置变化超过 30 米时补记一条，"
 "所以高速飞行时点更密、悬停时最省。每条 64 字节，分区 4 MB 约 6.5 万条："
 "单目标约 90 小时，五个目标同时约 18 小时；写满后自动覆盖最旧的记录，不需要手动清理。"
 "<br>一条记录就是一次位置快照：时间、MAC、UAS ID 前 14 位、经纬度、大地高度、相对高度、"
 "水平/垂直速度、航向、机型、运行状态、协议、信号强度。<b>不保存原始报文</b>。"
-"<br>网页<b>每页 30 条、最多翻 10 页</b>（共最近 300 条）：再往前的记录不占设备内存去翻页，"
+"<br>网页<b>每页 30 条、页数不封顶</b>，可以一直翻到最早的记录（分区写满后新记录自动覆盖最旧的）；"
 "点「导出 CSV」把该目标<b>全部</b>记录下载下来用电脑看。"
-"<br>点目标行的「<b>看轨迹</b>」打开航线回放：打开后网页会把<b>这 10 页依次取回、合并成一条完整航线</b>"
-"（最多 300 条，合并时底部会显示进度），地图上画出整条连线、起点（绿）、终点（红）与当前点（白圈）；"
+"<br>点目标行的「<b>看轨迹</b>」打开航线回放：打开后网页会把<b>各页依次取回、合并成一条完整航线</b>"
+"（合并时底部会显示进度），地图上画出整条连线、起点（绿）、终点（红）与当前点（白圈）；"
 "「播放」按时间顺序走完全部记录，回放到哪一页上方的表格就自动翻到哪一页并高亮该行，速度可选 1x/2x/4x。"
 "地图瓦片需要手机联网，没有网络时自动换成内置的比例网格（仍有轨迹形状与比例尺）。"
 "<br>设备没有 RTC，<b>时间以手机为准</b>：打开本页时会把手机时间同步给设备，"
@@ -1627,9 +1626,9 @@ static const char PAGE_HTML[] =
 "if(Date.now()-sT>600000){syncTime();return;}"
 "if(tLast===0)syncTime();}"
 // ---- 历史轨迹：统计、目标列表、分页轨迹点、航线回放、导出与清空 ----
-// 分页固定 30 条一页、最多 10 页（最近 300 条可在线翻），更早的走 CSV
+// 分页每页 30 条，页数按 matched 现算、不封顶，可一直翻到最早一条
 "let lgMac='',lgPage=0,lgPts=[],lgPlay=-1,lgTimer=null,lgRate=1;"
-// 记录开关：默认关闭，状态由设备保存（NVS），页面每次打开都从 /api/log/info 回填。
+// 记录开关：默认开启，状态由设备保存（NVS），页面每次打开都从 /api/log/info 回填。
 // 授时不再自动打开记录——开关完全由用户手动决定，避免「以为没开却在写」或反之。
 "let lgOn=false;"
 "function lgSw(on){lgOn=!!on;var b=document.getElementById('lgsw');if(!b)return;"
@@ -1642,12 +1641,14 @@ static const char PAGE_HTML[] =
 "function logToggle(){const want=!lgOn;lgEnable(want).then(function(ok){if(!ok){lgSw(lgOn);"
 "msg('记录开关失败',false);return;}msg(want?'轨迹记录已开启（已保存）':'轨迹记录已关闭（已保存）',true);"
 "if(want)logRefresh();});}"
-// 回放要的是整个 300 条航线，不是当前页那 30 条：
+// 回放要的是整条航线，不是当前页那 120 条：
 // lgPages[p] 缓存第 p 页（已翻成旧->新），lgPath 是各页按时间拼成的完整航线
 "let lgPath=[],lgPages=[],lgMatched=0,lgLoading=false;"
 "let lgOpen='';"
 "let lgHasMap=false;"
-"const LG_PER=30,LG_MAXP=10;"
+// 每页仍取 30 条：一次 120 条的 cJSON 会把 C5 的 30 KB 空闲堆吃穿（实测 30 条已占大半），
+// 所以"看更早的记录"靠的是页数不封顶，而不是把每页做大。
+"const LG_PER=30;"
 "function fmtKB(n){n=Number(n)||0;if(n>=1048576)return (n/1048576).toFixed(2)+' MB';"
 "return (n/1024).toFixed(0)+' KB';}"
 "function pad2(x){return String(x).padStart(2,'0');}"
@@ -1708,7 +1709,7 @@ static const char PAGE_HTML[] =
 "lgMarkSel();}"
 "function lgRev(a){return (a||[]).slice().reverse();}"
 "function lgPageCount(){"
-"let n=Math.ceil(lgMatched/LG_PER);if(n<1)n=1;if(n>LG_MAXP)n=LG_MAXP;return n;}"
+"let n=Math.ceil(lgMatched/LG_PER);if(n<1)n=1;return n;}"
 "function lgAllLoaded(){"
 "const n=lgPageCount();"
 "for(let p=0;p<n;p++){if(!lgPages[p])return false;}return true;}"
@@ -1737,7 +1738,7 @@ static const char PAGE_HTML[] =
 "lgPathDraw();"
 "if(!lgAllLoaded())lgFill();"
 "}catch(e){if(box)box.innerHTML='<div class=\"lgmore\">读取失败</div>';}}"
-// 后台把剩下的页补齐（最多 10 页 = 300 条）：回放要完整航线，不是当前页的 30 条
+// 后台把剩下的页逐页补齐：回放要完整航线，不是当前页的 30 条
 "async function lgFill(){"
 "if(lgLoading||!lgMac)return;"
 "lgLoading=true;"
@@ -1792,7 +1793,6 @@ static const char PAGE_HTML[] =
 "h+='<button type=\"button\" data-pg=\"'+(lgPage+1)+'\"'+(lgPage>=pages-1?' disabled':'')"
 "+'>下一页</button>';"
 "h+='<span class=\"info\">第 '+(lgPage+1)+' / '+pages+' 页 · 每页 '+LG_PER+' 条 · 共 '+mine+' 条'"
-"+(mine>LG_PER*LG_MAXP?('（只保留最近 '+(LG_PER*LG_MAXP)+' 条，更早的请导出 CSV）'):'')"
 "+'</span>';"
 "box.innerHTML=h;"
 "Array.prototype.forEach.call(box.querySelectorAll('button[data-pg]'),function(b){"
@@ -1803,7 +1803,7 @@ static const char PAGE_HTML[] =
 // 已经补齐的页直接用缓存，不再打一次设备
 "if(lgPages[v]){lgPts=lgPages[v];lgRender();lgPager();lgNow();lgRowMark();}"
 "else lgFetch();};});}"
-// ---- 航线回放：沿 lgPath（全部页合并，最多 300 条）走 ----
+// ---- 航线回放：沿 lgPath（全部页合并）走 ----
 "function lgStop(){if(lgTimer){clearInterval(lgTimer);lgTimer=null;}"
 "const b=q('lgpp');if(b)b.textContent='播放';}"
 "function lgPlayToggle(){"
@@ -1813,7 +1813,7 @@ static const char PAGE_HTML[] =
 "if(lgPlay<0||lgPlay>=lgPath.length-1)lgPlay=0;"
 "const b=q('lgpp');if(b)b.textContent='暂停';"
 "lgSeek(lgPlay);"
-// 300 条按 420ms 一条要两分钟，点多时用更快的基准间隔
+// 点越多回放越久，点多时用更快的基准间隔
 "lgTimer=setInterval(function(){"
 "if(lgPlay>=lgPath.length-1){lgStop();lgNow();return;}"
 "lgSeek(lgPlay+1);},Math.round((lgPath.length>150?280:420)/lgRate));}"
@@ -2554,7 +2554,12 @@ static esp_err_t handler_rx(httpd_req_t *req) {
     crid_rx_track_t tracks[CRID_RX_MAX_TRACKS];
     int n = crid_rx_get_tracks(tracks);
     for (int i = 0; i < n; i++) {
+        // C5 跑起 AP+BLE 后空闲堆只有 30 KB 左右，而一台目标约 2.5 KB 的 cJSON。
+        // 槽位加到 12 之后，满目标时会把这个接口撑爆并返回 500（App 表现为“什么都没有”），
+        // 所以堆快见底时就少报几台，保证这一页永远能正常返回。
+        if (esp_get_free_heap_size() < 8192) break;
         cJSON *t = cJSON_CreateObject();
+        if (t == NULL) break;
         char mac[18];
         snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
                  tracks[i].mac[0], tracks[i].mac[1], tracks[i].mac[2],
@@ -2754,7 +2759,7 @@ static esp_err_t handler_log_points(httpd_req_t *req) {
     char qs[128];
     char mac_s[24] = { 0 };
     uint32_t limit = LOG_POINTS_MAX;
-    // 分页偏移：网页每页 30 条，最多翻 10 页，所以实际最大 270；上限留点余量
+    // 分页偏移：页数不封顶，offset 直接来自客户端（每页 30 条）
     uint32_t offset = 0;
 
     uint8_t mac[6] = { 0 };
@@ -2781,9 +2786,13 @@ static esp_err_t handler_log_points(httpd_req_t *req) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "oom");
         return ESP_FAIL;
     }
-    // matched 用于算总页数；带 mac 过滤时它才是这个目标的条数（st.count 是全部目标合计）
+    // matched 用于算总页数：scan_max=0 表示扫满整个环形日志，所以它就是真实命中数。
+    // 旧实现把窗口写死成最新 6000 条，满负荷（12 个目标 × 5 秒降采样）时只覆盖最近
+    // 一小时左右，更早的记录会被判成"不存在"，App 里表现为历史轨迹查不到。
+    // 这里不用目标表里的 count 代替：那是写记录时累加的值，环形日志被覆盖后不会回退，
+    // 用它算页数会在末尾多出空页。
     uint32_t matched = 0;
-    int n = crid_log_points(filter ? mac : NULL, offset, limit, pts, 6000, &matched);
+    int n = crid_log_points(filter ? mac : NULL, offset, limit, pts, 0, &matched);
 
     cJSON *j = cJSON_CreateObject();
     cJSON *arr = cJSON_AddArrayToObject(j, "points");
@@ -3622,7 +3631,8 @@ esp_err_t crid_web_start(cn_crid_config_t *config) {
         // 蓝牙桥接一次一条连接；明文只剩「浏览器访问 http:// 拿到 302」这一种用途，
         // 一跳就走到 https，2 个槽足够，其余 socket 全留给 HTTPS。
         http_cfg.max_open_sockets = 2;
-        http_cfg.stack_size = 4096;
+        // 4096 对 /api/rx 偏紧：航迹快照数组从 8 项涨到 12 项就是 2.8 KB 栈。
+        http_cfg.stack_size = 8192;
     } else {
         // 降级路径：跟以前一样，全部 handler 挂到 80 端口
         // 槽位数必须覆盖 uris[] 全部条目（IDF 6.1 默认为 8，路由表已 19 条），
