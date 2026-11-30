@@ -6,7 +6,7 @@
 
 | 手持成品（正面） | 手持背面 | 裸板 |
 |---|---|---|
-| <img src="docs/photos/device-handheld.png" width="260" alt="手持成品，屏幕显示 5.8 GHz 频谱"> | <img src="docs/photos/device-handheld-back.png" width="220" alt="手持成品背面，3D 打印外壳、天线与充放电模块"> | <img src="docs/photos/device-board.png" width="380" alt="裸板正面，ESP32-C5 + ST7789 屏 + 5 个按键"><br><img src="docs/photos/device-board-back.png" width="380" alt="裸板背面，5×7 洞洞板、杜邦线走线与 21700 电池"> |
+| <img src="docs/photos/device-handheld.png" width="280" alt="手持成品，屏幕显示 5.8 GHz 频谱"> | <img src="docs/photos/device-handheld-back.png" width="280" alt="手持成品背面，3D 打印外壳、天线与充放电模块"> | <img src="docs/photos/device-board.png" width="280" alt="裸板正面，ESP32-C5 + ST7789 屏 + 5 个按键"><br><img src="docs/photos/device-board-back.png" width="280" alt="裸板背面，5×7 洞洞板、杜邦线走线与 21700 电池"> |
 | 3D打印外壳 + 双频天线，屏幕跑 SDR 频谱（ch120 / 5600 MHz） | 背面：内部充放电一体模块、21700 电池仓与 SMA 天线座，esp32模块支持直接GPIO接口拔插更换 | ESP32-C5 + 3.2" ST7789 + 5 个按键，背后是主控板，转3.3V模块负责给主控板和屏幕供电，转5V充放电一体模块可给其他设备充电，配5000毫安21700电池；下图为背面：5×7 洞洞板、杜邦线走线、21700 电池与升压/充放电模块 |
 
 **硬件**：DZQJ ESP32-C5 开发板（16 MB Flash，板载 WS2812）· 三创优视 3.2" ST7789 240×320 SPI 屏（横屏使用）· 5 个按键 · 蜂鸣器
