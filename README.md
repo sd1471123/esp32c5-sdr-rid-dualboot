@@ -7,16 +7,16 @@
 <table>
 <thead>
 <tr>
-<th width="210" align="center">手持成品（正面）</th>
-<th width="232" align="center">手持背面</th>
-<th width="292" align="center">裸板</th>
+<th width="204" align="center">手持成品（正面）</th>
+<th width="221" align="center">手持背面</th>
+<th width="284" align="center">裸板</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td width="210" align="center"><img src="docs/photos/device-handheld.png" width="178" height="360" alt="手持成品，屏幕显示 5.8 GHz 频谱"></td>
-<td width="232" align="center"><img src="docs/photos/device-handheld-back.png" width="195" height="360" alt="手持成品背面，3D 打印外壳、天线与充放电模块"></td>
-<td width="292" align="center"><img src="docs/photos/device-board.png" width="215" height="177" alt="裸板正面，ESP32-C5 + ST7789 屏 + 5 个按键"><br><img src="docs/photos/device-board-back.png" width="258" height="177" alt="裸板背面，5×7 洞洞板、杜邦线走线与 21700 电池"></td>
+<td width="204" align="center"><img src="docs/photos/device-handheld.png" width="178" height="360" alt="手持成品，屏幕显示 5.8 GHz 频谱"></td>
+<td width="221" align="center"><img src="docs/photos/device-handheld-back.png" width="195" height="360" alt="手持成品背面，3D 打印外壳、天线与充放电模块"></td>
+<td width="284" align="center"><img src="docs/photos/device-board.png" width="215" height="177" alt="裸板正面，ESP32-C5 + ST7789 屏 + 5 个按键"><br><img src="docs/photos/device-board-back.png" width="258" height="177" alt="裸板背面，5×7 洞洞板、杜邦线走线与 21700 电池"></td>
 </tr>
 <tr>
 <td>3D打印外壳 + 双频天线，屏幕跑 SDR 频谱（ch120 / 5600 MHz）</td>
