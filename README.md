@@ -84,7 +84,7 @@
 | 方式 | 说明 |
 |---|---|
 | 浏览器 | 手机/电脑连 C-RID 的热点（名字以 `ESP32-CRID-` 开头），打开 <https://192.168.4.1>（**是 https**，80 端口只做跳转）。**默认 WiFi 密码请到我的项目说明里查看**：[esp32-ChinaRemoteID_Scan_Sim](https://github.com/sd1471123/esp32-ChinaRemoteID_Scan_Sim) |
-| Android | [esp32-ChinaRemoteID_Scan_Sim](https://github.com/sd1471123/esp32-ChinaRemoteID_Scan_Sim) 仓库的 `android/` 目录（APK 也在它的 Releases 里）。BLE 优先，没连蓝牙时回落到热点 HTTPS；**OTA 升级必须连热点**，BLE 传不动 1.3 MB 的固件 |
+| Android | 以 [esp32-ChinaRemoteID_Scan_Sim](https://github.com/sd1471123/esp32-ChinaRemoteID_Scan_Sim) 仓库的 `android/` 为准（APK 也在它的 Releases，当前 v2.2.0）。本仓库 `rid/android/` 是历史快照，不再单独维护。BLE 优先，没连蓝牙时回落到热点 HTTPS；**OTA 升级必须连热点**，BLE 传不动 1.3 MB 的固件 |
 
 雷达页需要手机告诉板子自身位置：网页在“接收监测”卡片点 **使用手机定位**，或 Android 客户端连接后自动上报（约 4 秒一次，走 `GET /api/selfpos`，蓝牙和热点都行）。坐标只存设备 RAM，不写 NVS，也不影响发射配置；手机断开后沿用最后一次定位继续显示。
 
@@ -311,6 +311,13 @@ RID `0x1b64e0` 字节（加雷达页后增大）。RID 构建末尾会出现一�
 - 根目录 CMake 增加 `../common/panel` 与 `../common/dualboot` 组件。
 
 ## 版本历史
+
+### v0.0.6 — RID 2.1.0：内置网页切换高德地图
+
+- **RID 内置网页地图换成高德**：发射端选点、接收端实时地图与历史轨迹回放全部改用高德 Web JS API；设备配置、RID 报文与日志仍为 WGS-84，只在地图显示前转 GCJ-02，选点写回时反转，纠偏值不会进入广播参数。
+- 手机无外网或高德 Key 不可用时，接收端仍退回内置 canvas 离线网格；TFT 雷达页与蜂鸣提示不受影响。
+- **固件版本 2.1.0**：与 [esp32-ChinaRemoteID_Scan_Sim](https://github.com/sd1471123/esp32-ChinaRemoteID_Scan_Sim) v2.2.0 的网页 RID 代码对齐。
+- **Android 客户端不在本仓库维护**：仍以 `esp32-ChinaRemoteID_Scan_Sim` 的 `android/` 为准（当前 v2.2.0，已切高德 SDK 并支持无目标时显示手机自身位置）；本仓库 `rid/android/` 是 v2.0.4 的历史快照。
 
 ### v0.0.5 — RID 2.0.4：记录默认开启 / 搜索稳定性 / 轨迹查全
 
