@@ -312,11 +312,13 @@ RID `0x1b64e0` 字节（加雷达页后增大）。RID 构建末尾会出现一�
 
 ## 版本历史
 
-### v0.0.6 — RID 2.1.0：内置网页切换高德地图
+### v0.0.6 — RID 2.1.1：TFT 历史记录页 + 内置网页切换高德地图
 
+- **TFT 历史记录页**：C-RID 新增 HISTORY 页（排在雷达页之后），从 ridlog 读取已保存的目标摘要，显示 MAC、UAS ID、记录条数、首末记录时间与最后位置/高度；最多 16 个目标，`M+LR` 切换选中、`B/M` 查看详情、`LR` 翻页，详情页里 `LR` 直接切上/下一条。
+- **方向无效值**：OpenDroneID 规范里的 361°（方向未知/无效）不再原样显示，TFT 与内置网页统一显示 `--`。
 - **RID 内置网页地图换成高德**：发射端选点、接收端实时地图与历史轨迹回放全部改用高德 Web JS API；设备配置、RID 报文与日志仍为 WGS-84，只在地图显示前转 GCJ-02，选点写回时反转，纠偏值不会进入广播参数。
 - 手机无外网或高德 Key 不可用时，接收端仍退回内置 canvas 离线网格；TFT 雷达页与蜂鸣提示不受影响。
-- **固件版本 2.1.0**：与 [esp32-ChinaRemoteID_Scan_Sim](https://github.com/sd1471123/esp32-ChinaRemoteID_Scan_Sim) v2.2.0 的网页 RID 代码对齐。
+- **固件版本 2.1.1**：与 [esp32-ChinaRemoteID_Scan_Sim](https://github.com/sd1471123/esp32-ChinaRemoteID_Scan_Sim) v2.2.0 的网页 RID 代码对齐。
 - **Android 客户端不在本仓库维护**：仍以 `esp32-ChinaRemoteID_Scan_Sim` 的 `android/` 为准（当前 v2.2.0，已切高德 SDK 并支持无目标时显示手机自身位置）；本仓库 `rid/android/` 是 v2.0.4 的历史快照。
 
 ### v0.0.5 — RID 2.0.4：记录默认开启 / 搜索稳定性 / 轨迹查全

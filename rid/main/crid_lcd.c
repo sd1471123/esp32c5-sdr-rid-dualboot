@@ -14,6 +14,7 @@
 #include "dual_boot.h"
 
 #include "crid_rx.h"
+#include "crid_log.h"
 #include "crid_web.h"
 #include "crid_wifi.h"
 #include "esp_app_desc.h"
@@ -26,6 +27,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <time.h>
 
 /* crid-sim.c 里的收发应用函数，配置保存后复用它让发射/接收立即生效。 */
 extern void crid_app_apply_mode(void);
@@ -33,7 +35,7 @@ extern void crid_app_apply_mode(void);
 static const char *TAG = "crid_lcd";
 static cn_crid_config_t *s_cfg;
 static cn_crid_config_t s_edit;          /* 编辑期的暂存副本，保存才写回 */
-static uint8_t s_page;                   /* 0=status 1=targets 2=radar 3=about 4=config */
+static uint8_t s_page;                   /* 0=status 1=targets 2=radar 3=about 4=config 5=history */
 static uint8_t s_bright = 100;
 static unsigned s_target;
 static bool s_muted;
@@ -41,6 +43,9 @@ static unsigned lcd_edit_pos;            /* 字符串项编辑时的光标位置
 static bool s_editing;                   /* EDIT 页内：false=编辑完态，true=改值态 */
 static bool s_detail;                    /* 目标页：正在看某条航迹的详情 */
 static crid_rx_track_t s_tracks[CRID_RX_MAX_TRACKS];
+
+/* 翻页顺序（与页面编号解耦）：状态 → 目标 → 雷达 → 历史 → 关于 → 配置 */
+static const uint8_t k_page_order[6] = {0, 1, 2, 5, 3, 4};
 
 /* 蜂鸣器静音状态独立存在 crid 命名空间里，键名 "mute"。
  * 不塞进 cfg blob：单独一个 u8 键不会牵动配置的版本/结构，读写互不影响。 */
@@ -537,6 +542,234 @@ static void refresh_targets_live(void) {
     rows_refresh();
 }
 
+/* ---- 历史记录页：显示 flash 日志里的目标摘要 ----
+ * 只读 RAM 中已经建好的目标汇总（crid_log_targets），不逐条回扫 4 MB 分区：
+ * 本页每秒刷新一次，若每次都扫 flash 会明显拖慢整个 LCD 循环。
+ * 摘要里带了最后一条的坐标/高度/时间，足够 TFT 上确认"这个目标什么时候见过"。 */
+#define HIST_SLOTS   3      /* 一屏 3 条，每条占 3 行 */
+#define HIST_ROW_H   52
+#define HIST_LIST_Y  66
+#define HIST_MAX     16     /* 与 crid_log.c 的 MAX_TARGETS 一致 */
+
+static crid_log_target_t s_hist[HIST_MAX];
+static uint8_t  s_hist_sel_mac[6];   /* 按 MAC 记住选中项，列表重排也不会跳 */
+static bool     s_hist_has_sel;
+static bool     s_hist_detail;       /* 正在看选中目标的详情 */
+static int      s_hist_shown = -1;   /* 上次画的条数，变了要整页重画 */
+
+static void hist_fmt_time(uint32_t unix_s, char *buf, size_t n) {
+    if (!unix_s) {
+        snprintf(buf, n, "--:--:--");
+        return;
+    }
+    time_t t = (time_t)unix_s;
+    struct tm tm;
+    if (localtime_r(&t, &tm) == NULL) {
+        snprintf(buf, n, "--:--:--");
+        return;
+    }
+    snprintf(buf, n, "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+}
+
+/* 在最新一次加载的 s_hist 里找当前选中的 MAC；找不到返回 -1。 */
+static int hist_find_sel(int n) {
+    if (!s_hist_has_sel) return -1;
+    for (int i = 0; i < n; i++)
+        if (memcmp(s_hist[i].mac, s_hist_sel_mac, 6) == 0) return i;
+    return -1;
+}
+
+/* 构建本页的行（2 行表头 + 每条 3 行），返回目标总数。 */
+static int hist_build_rows(void) {
+    int n = crid_log_targets(s_hist, HIST_MAX);
+    int shown = (n < HIST_SLOTS) ? n : HIST_SLOTS;
+    if (n <= 0) {
+        s_hist_has_sel = false;
+        s_hist_shown = 0;
+        rows_begin(2);
+    } else {
+        int sel = hist_find_sel(n);
+        if (sel < 0) {
+            /* 首次进页 / 选中的目标已被删掉：默认选最新的一条 */
+            sel = 0;
+            memcpy(s_hist_sel_mac, s_hist[0].mac, 6);
+            s_hist_has_sel = true;
+        }
+        /* 只做三格窗口，选中项始终可见 */
+        unsigned base = 0;
+        if (n > HIST_SLOTS) {
+            if ((unsigned)sel >= HIST_SLOTS) base = (unsigned)sel - HIST_SLOTS + 1;
+            unsigned last = (unsigned)(n - HIST_SLOTS);
+            if (base > last) base = last;
+        }
+
+        uint32_t pts = 0;
+        for (int i = 0; i < n; i++) pts += s_hist[i].count;
+        rows_begin(2 + (unsigned)shown * 3);
+
+        lcd_row_t *r = row_add(26, 20, 2, 78, COL_DIM, COL_TEXT, COL_BG);
+        row_label(r, "SAVED ");
+        row_value(r, "%d TGT  REC %s", n, crid_log_enabled() ? "ON" : "OFF");
+
+        r = row_add(48, 14, 1, 48, COL_DIM, COL_DIM, COL_BG);
+        row_label(r, "TOTAL ");
+        row_value(r, "%u pts", (unsigned)pts);
+
+        for (int slot = 0; slot < shown; slot++) {
+            const crid_log_target_t *t = &s_hist[base + (unsigned)slot];
+            bool sel_here = (base + (unsigned)slot) == (unsigned)sel;
+            int y = HIST_LIST_Y + slot * HIST_ROW_H;
+            char mac[12];
+            snprintf(mac, sizeof(mac), "%c%02X%02X%02X%02X", sel_here ? '>' : ' ',
+                     (unsigned)t->mac[0], (unsigned)t->mac[1],
+                     (unsigned)t->mac[2], (unsigned)t->mac[3]);
+
+            r = row_add(y, 16, 2, 126, sel_here ? COL_AMBER : COL_DIM,
+                        sel_here ? COL_AMBER : COL_TEXT, COL_BG);
+            row_label(r, mac);
+            row_value(r, "%u pts", (unsigned)t->count);
+
+            r = row_add(y + 17, 16, 2, 42, COL_DIM, COL_TEXT, COL_BG);
+            row_label(r, "ID");
+            row_value(r, "%.14s", t->uid[0] ? t->uid : "--");
+
+            char ts[12];
+            hist_fmt_time(t->newest_unix, ts, sizeof(ts));
+            r = row_add(y + 34, 14, 2, 66, COL_DIM, COL_DIM, COL_BG);
+            row_label(r, "LAST");
+            row_value(r, "%s %dm", ts, (int)t->last_alt_m);
+        }
+        s_hist_shown = shown;
+    }
+    return n;
+}
+
+/* 整页重画：进页 / 目标条数变化 / 手动切选中项时用。 */
+static void render_history_page(void) {
+    int n = hist_build_rows();
+    render_header("C-RID  HISTORY", COL_ACCENT);
+    panel_rect(0, HDR_H, PANEL_W, PANEL_H - HDR_H, COL_BG);
+    rows_paint();
+    panel_hline(0, 62, PANEL_W, COL_GRID);
+    if (n <= 0) {
+        panel_text(8, 100, "No history saved yet", COL_DIM, COL_BG, false, 2);
+        panel_text(8, 130, "Waiting for RID frames", COL_DIM, COL_BG, false, 2);
+    } else {
+        for (int slot = 1; slot < s_hist_shown; slot++)
+            panel_hline(0, HIST_LIST_Y + slot * HIST_ROW_H - 2, PANEL_W, COL_GRID);
+    }
+    panel_printf(8, 228, COL_DIM, COL_BG, false, 1,
+                 "M+LR: pick   B/M: detail   LR: page");
+}
+
+/* ---- 历史详情页：选中目标的完整摘要 ---- */
+#define HIST_DET_ROW_H 18
+#define HIST_DET_XVAL  66
+
+static void history_detail_build_rows(void) {
+    int n = crid_log_targets(s_hist, HIST_MAX);
+    if (n <= 0) {
+        rows_begin(0);
+        return;
+    }
+    int sel = hist_find_sel(n);
+    if (sel < 0) sel = 0;
+    const crid_log_target_t *t = &s_hist[sel];
+    char first[12], last[12];
+    hist_fmt_time(t->oldest_unix, first, sizeof(first));
+    hist_fmt_time(t->newest_unix, last, sizeof(last));
+
+    rows_begin(8);
+    int y = 26;
+    lcd_row_t *r;
+
+    r = row_add(y, HIST_DET_ROW_H, 2, HIST_DET_XVAL, COL_ACCENT, COL_TEXT, COL_BG);
+    row_label(r, "MAC  ");
+    row_value(r, "%02X:%02X:%02X:%02X:%02X:%02X",
+              (unsigned)t->mac[0], (unsigned)t->mac[1], (unsigned)t->mac[2],
+              (unsigned)t->mac[3], (unsigned)t->mac[4], (unsigned)t->mac[5]);
+    y += HIST_DET_ROW_H;
+
+    r = row_add(y, HIST_DET_ROW_H, 2, HIST_DET_XVAL, COL_DIM, COL_TEXT, COL_BG);
+    row_label(r, "ID   ");
+    row_value(r, "%.14s", t->uid[0] ? t->uid : "--");
+    y += HIST_DET_ROW_H;
+
+    r = row_add(y, HIST_DET_ROW_H, 2, HIST_DET_XVAL, COL_DIM, COL_AMBER, COL_BG);
+    row_label(r, "COUNT");
+    row_value(r, "%u pts", (unsigned)t->count);
+    y += HIST_DET_ROW_H;
+
+    r = row_add(y, HIST_DET_ROW_H, 2, HIST_DET_XVAL, COL_DIM, COL_DIM, COL_BG);
+    row_label(r, "FIRST");
+    row_value(r, "%s", first);
+    y += HIST_DET_ROW_H;
+
+    r = row_add(y, HIST_DET_ROW_H, 2, HIST_DET_XVAL, COL_DIM, COL_TEXT, COL_BG);
+    row_label(r, "LAST ");
+    row_value(r, "%s", last);
+    y += HIST_DET_ROW_H;
+
+    r = row_add(y, HIST_DET_ROW_H, 2, HIST_DET_XVAL, COL_DIM, COL_TEXT, COL_BG);
+    row_label(r, "POS  ");
+    row_value(r, "%.5f,%.5f", t->last_lat_e7 / 1e7, t->last_lon_e7 / 1e7);
+    y += HIST_DET_ROW_H;
+
+    r = row_add(y, HIST_DET_ROW_H, 2, HIST_DET_XVAL, COL_DIM, COL_TEXT, COL_BG);
+    row_label(r, "ALT  ");
+    row_value(r, "%d m", (int)t->last_alt_m);
+    y += HIST_DET_ROW_H;
+
+    r = row_add(y, HIST_DET_ROW_H, 2, HIST_DET_XVAL, COL_DIM, COL_DIM, COL_BG);
+    row_label(r, "REC  ");
+    row_value(r, "%s", crid_log_enabled() ? "ON" : "OFF");
+}
+
+static void render_history_detail(void) {
+    render_header("C-RID  HIST DETAIL", COL_ACCENT);
+    panel_rect(0, HDR_H, PANEL_W, PANEL_H - HDR_H, COL_BG);
+    history_detail_build_rows();
+    rows_paint();
+    panel_hline(0, 196, PANEL_W, COL_GRID);
+    panel_text(8, 204, "LR: target   B/M: back", COL_DIM, COL_BG, false, 1);
+    panel_text(8, 222, "LAST = newest saved record", COL_DIM, COL_BG, false, 1);
+}
+
+/* 每秒：详情页刷新选中目标的数值；目标没了就退回列表。 */
+static void refresh_history_live(void) {
+    int n = crid_log_targets(s_hist, HIST_MAX);
+    if (s_hist_detail) {
+        if (n <= 0 || hist_find_sel(n) < 0) {
+            s_hist_detail = false;
+            render_history_page();
+            return;
+        }
+        history_detail_build_rows();
+        rows_refresh();
+        return;
+    }
+    int want = (n < HIST_SLOTS) ? n : HIST_SLOTS;
+    if (want != s_hist_shown) {
+        render_history_page();
+        return;
+    }
+    hist_build_rows();
+    rows_refresh();
+}
+
+/* 循环切换选中目标（step = ±1），切完立刻重画当前页（列表或详情）。 */
+static void hist_step_sel(int step) {
+    int n = crid_log_targets(s_hist, HIST_MAX);
+    if (n <= 0) return;
+    int sel = hist_find_sel(n);
+    if (sel < 0) sel = 0;
+    sel = (sel + step + n) % n;
+    memcpy(s_hist_sel_mac, s_hist[sel].mac, 6);
+    s_hist_has_sel = true;
+    if (s_hist_detail) render_history_detail();
+    else               render_history_page();
+}
+
 /* ---- 目标详情页：把一条航迹的全部可读字段铺满整屏 ---- */
 
 /* ---- 详情页：标签固定、只刷数值 ----
@@ -584,8 +817,12 @@ static void detail_build_values(const crid_rx_track_t *t) {
         snprintf(s_dv[8], DETAIL_VMAX, "%.1fm  AGL %.1fm", t->altitude_geo, t->altitude_agl);
     else
         snprintf(s_dv[8], DETAIL_VMAX, "%.1fm  AGL --", t->altitude_geo);
-    snprintf(s_dv[9], DETAIL_VMAX, "H%.1f V%.1f HDG%.0f",
-             t->speed_horizontal, t->speed_vertical, t->direction);
+    if (t->direction >= 0.0f && t->direction < 360.0f)
+        snprintf(s_dv[9], DETAIL_VMAX, "H%.1f V%.1f HDG%.0f",
+                 t->speed_horizontal, t->speed_vertical, t->direction);
+    else
+        snprintf(s_dv[9], DETAIL_VMAX, "H%.1f V%.1f HDG --",
+                 t->speed_horizontal, t->speed_vertical);
     snprintf(s_dv[10], DETAIL_VMAX, "ST%u UA%u %s",
              (unsigned)t->status, (unsigned)t->ua_type, t->has_acc ? "ACC" : "--");
     if (t->has_op_loc)
@@ -1088,6 +1325,13 @@ static void render(void) {
         case 2: render_radar(); break;
         case 3: render_about(); break;
         case 4: render_config(); break;
+        case 5:
+            if (s_hist_detail) {
+                render_history_detail();
+            } else {
+                render_history_page();
+            }
+            break;
         default: render_status(); break;
     }
 }
@@ -1097,8 +1341,9 @@ static void render(void) {
 static char s_layout_sig[24];
 
 static void layout_sig_sync(void) {
-    snprintf(s_layout_sig, sizeof(s_layout_sig), "%u|%d|%d|%d",
-             (unsigned)s_page, s_edit_item >= 0, (int)s_editing, (int)s_detail);
+    snprintf(s_layout_sig, sizeof(s_layout_sig), "%u|%d|%d|%d|%d",
+             (unsigned)s_page, s_edit_item >= 0, (int)s_editing, (int)s_detail,
+             (int)s_hist_detail);
 }
 
 static void lcd_task(void *arg) {
@@ -1189,6 +1434,11 @@ static void lcd_task(void *arg) {
             }
             layout_sig_sync();
         }
+        /* 历史页：修饰键 + 方向键 = 切换选中目标 */
+        else if (dir && (ev.dir_mod == 1 || ev.dir_mod == 2) && s_page == 5) {
+            hist_step_sel(step);
+            layout_sig_sync();
+        }
         /* 普通方向键 */
         else if (dir && ev.dir_mod == 0) {
             if (s_page == 1 && s_detail) {
@@ -1198,6 +1448,9 @@ static void lcd_task(void *arg) {
                     s_target = (unsigned)(((int)s_target + step + n) % n);
                     layout_changed = true;
                 }
+            } else if (s_page == 5 && s_hist_detail) {
+                /* 历史详情：←/→ 切上一条/下一条目标 */
+                hist_step_sel(step);
             } else if (s_edit_item >= 0 && s_editing) {
                 /* 改值态：←/→ 改当前字符/数值 */
                 cfg_change((unsigned)s_edit_item, step);
@@ -1217,8 +1470,13 @@ static void lcd_task(void *arg) {
                 s_cfg_cursor = (unsigned)((s_cfg_cursor + (step > 0 ? 1 : CFG_COUNT - 1)) % CFG_COUNT);
                 config_local = true;
             } else {
-                /* 顺序：状态 → 目标 → 雷达 → 关于 → 配置 */
-                s_page = (uint8_t)((s_page + (step > 0 ? 1 : 4)) % 5);
+                /* 顺序：状态 → 目标 → 雷达 → 历史 → 关于 → 配置 */
+                unsigned pos = 0;
+                for (unsigned i = 0; i < 6; i++)
+                    if (k_page_order[i] == s_page) { pos = i; break; }
+                pos = (pos + (step > 0 ? 1 : 5)) % 6;
+                s_page = k_page_order[pos];
+                s_hist_detail = false;   /* 离开历史页时退回列表，下次进入不直接进详情 */
                 layout_changed = true;
             }
         }
@@ -1242,6 +1500,16 @@ static void lcd_task(void *arg) {
                 /* 雷达页：B/M 循环切换量程（自动 → 200m → … → 5km），并记住档位 */
                 radar_rng_next();
                 radar_local = true;
+                buzzer_play(UI_BUZZ_CHANNEL);
+            } else if (s_page == 5) {
+                /* 历史页：B/M 进入选中目标详情，再按返回列表 */
+                if (s_hist_detail) {
+                    s_hist_detail = false;
+                    layout_changed = true;
+                } else if (crid_log_targets(s_hist, HIST_MAX) > 0) {
+                    s_hist_detail = true;
+                    layout_changed = true;
+                }
                 buzzer_play(UI_BUZZ_CHANNEL);
             } else if (s_page == 4) {
                 if (s_edit_item >= 0 && s_editing) {
@@ -1281,6 +1549,16 @@ static void lcd_task(void *arg) {
             } else if (s_page == 2) {
                 radar_rng_next();
                 radar_local = true;
+                buzzer_play(UI_BUZZ_CHANNEL);
+            } else if (s_page == 5) {
+                /* 历史页：B/M 进入选中目标详情，再按返回列表 */
+                if (s_hist_detail) {
+                    s_hist_detail = false;
+                    layout_changed = true;
+                } else if (crid_log_targets(s_hist, HIST_MAX) > 0) {
+                    s_hist_detail = true;
+                    layout_changed = true;
+                }
                 buzzer_play(UI_BUZZ_CHANNEL);
             } else if (s_page == 4) {
                 if (s_edit_item >= 0 && s_editing) {
@@ -1323,8 +1601,9 @@ static void lcd_task(void *arg) {
          * 所以这里可以放心按固定节奏跑。目标页/详情页 1 秒一次，状态页 500ms。 */
         if (now - last_check >= 200000) {
             char layout[sizeof(s_layout_sig)];
-            snprintf(layout, sizeof(layout), "%u|%d|%d|%d",
-                     (unsigned)s_page, s_edit_item >= 0, (int)s_editing, (int)s_detail);
+            snprintf(layout, sizeof(layout), "%u|%d|%d|%d|%d",
+                     (unsigned)s_page, s_edit_item >= 0, (int)s_editing, (int)s_detail,
+                     (int)s_hist_detail);
             if (strcmp(layout, s_layout_sig) != 0) {
                 render();                 /* 布局真的变了（兜底） */
                 layout_sig_sync();
@@ -1341,6 +1620,9 @@ static void lcd_task(void *arg) {
             } else if (s_page == 3 && now - last_paint >= 1000000) {
                 last_paint = now;
                 refresh_about_live();
+            } else if (s_page == 5 && now - last_paint >= 1000000) {
+                last_paint = now;
+                refresh_history_live();
             }
             last_check = now;
         }
