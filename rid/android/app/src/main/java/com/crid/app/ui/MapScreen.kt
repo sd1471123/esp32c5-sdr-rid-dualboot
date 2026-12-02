@@ -20,6 +20,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,7 +55,12 @@ fun MapScreen(state: UiState) {
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact = maxWidth < 400.dp
-        LiveMap(tracks = tracks, fitTick = fitTick, modifier = Modifier.fillMaxSize())
+        LiveMap(
+            tracks = tracks,
+            fitTick = fitTick,
+            onFitConsumed = { fitTick = 0 },
+            modifier = Modifier.fillMaxSize(),
+        )
 
         Button(
             onClick = { fitTick++ },
@@ -118,7 +124,12 @@ private fun LegendDot(color: Color, label: String) {
 }
 
 @Composable
-private fun LiveMap(tracks: List<Track>, fitTick: Int, modifier: Modifier) {
+private fun LiveMap(
+    tracks: List<Track>,
+    fitTick: Int,
+    onFitConsumed: () -> Unit,
+    modifier: Modifier,
+) {
     val context = LocalContext.current
     val mapView = remember {
         Configuration.getInstance().userAgentValue = context.packageName
@@ -152,7 +163,9 @@ private fun LiveMap(tracks: List<Track>, fitTick: Int, modifier: Modifier) {
 
     AndroidView(factory = { mapView }, modifier = modifier)
 
-    var lastCount by remember { mutableIntStateOf(-1) }
+    // 自动全览只做一次：轮询每秒刷新目标列表，
+    // 若每次都 zoomToBoundingBox，用户拖动后的视角会被拉回。
+    var autoFitDone by remember { mutableStateOf(false) }
     LaunchedEffect(tracks, fitTick) {
         mapView.overlays.removeAll { it is Marker }
         val pts = mutableListOf<GeoPoint>()
@@ -183,11 +196,21 @@ private fun LiveMap(tracks: List<Track>, fitTick: Int, modifier: Modifier) {
                 )
             }
         }
-        if (pts.isNotEmpty() && (fitTick > 0 || lastCount <= 0)) {
+        if (fitTick > 0) {
+            // 用户点「全览」：无论当前有没有位置点都立即消费标志，
+            // 避免目标晚到或数据短暂为空时下一帧又被拉回视角
+            if (pts.isNotEmpty()) {
+                val box = BoundingBox.fromGeoPoints(pts)
+                runCatching { mapView.zoomToBoundingBox(box, true, 90) }
+            }
+            autoFitDone = true
+            onFitConsumed()
+        } else if (pts.isNotEmpty() && !autoFitDone) {
+            // 首次收到带位置的目标时自动全览一次，之后不再自动移动视角
             val box = BoundingBox.fromGeoPoints(pts)
             runCatching { mapView.zoomToBoundingBox(box, true, 90) }
+            autoFitDone = true
         }
-        lastCount = pts.size
         mapView.invalidate()
     }
 }
