@@ -34,6 +34,9 @@ android {
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
+            // 同时写 v1(JAR) 与 v2 签名，避免只带 v2 时被部分检查工具误报「未签名」。
+            enableV1Signing = true
+            enableV2Signing = true
         }
     }
 
