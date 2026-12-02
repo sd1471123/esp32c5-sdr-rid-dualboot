@@ -22,17 +22,19 @@ function Build-One([string]$Project, [string]$Defaults) {
     Write-Host "==> building $Project"
     Remove-Item (Join-Path $Root "$Project\sdkconfig") -ErrorAction SilentlyContinue
     if (-not $SkipSetTarget) {
-        if ($Defaults) { $env:SDKCONFIG_DEFAULTS = $Defaults }
+        # 必须显式清空：否则编译 rid 时会沿用 sdr 的 SDKCONFIG_DEFAULTS，
+        # 去找 rid\sdkconfig.defaults.esp32c5-lcd 而报文件不存在。
+        [System.Environment]::SetEnvironmentVariable('SDKCONFIG_DEFAULTS', $Defaults)
         Invoke-Idf $Project @("set-target", "esp32c5")
     }
-    if ($Defaults) { $env:SDKCONFIG_DEFAULTS = $Defaults }
+    [System.Environment]::SetEnvironmentVariable('SDKCONFIG_DEFAULTS', $Defaults)
     Invoke-Idf $Project @("build")
 }
 
 Build-One "launcher" $null
 Build-One "sdr" "sdkconfig.defaults;sdkconfig.defaults.esp32c5;sdkconfig.defaults.esp32c5-lcd"
 Build-One "rid" $null
-Remove-Item Env:SDKCONFIG_DEFAULTS -ErrorAction SilentlyContinue
+[System.Environment]::SetEnvironmentVariable('SDKCONFIG_DEFAULTS', $null)
 
 $Out = Join-Path $Root "out"
 New-Item -ItemType Directory -Force -Path $Out | Out-Null

@@ -249,7 +249,7 @@ C-RID 的网页配置入口（`https://192.168.4.1`）和 BLE 数据通道完全
 
 ```bash
 python -m esptool --chip esp32c5 -p COM5 -b 460800 \
-    write_flash 0x0 esp32c5-sdr-rid-dualboot-v0.0.4-full-16mb.bin
+    write_flash 0x0 esp32c5-sdr-rid-dualboot-v1.0.0-full-16mb.bin
 ```
 
 同一页的 `...-parts.zip` 里是分体 bin 和一张 `FLASH.txt` 地址表，只想更新 C-RID 或想保留 NVS 设置时用；`SHA256SUMS.txt` 是校验和。
@@ -261,7 +261,7 @@ python -m esptool --chip esp32c5 -p COM5 -b 460800 \
 # Git Bash：先设好 IDF_PATH / IDF_PYTHON_ENV_PATH，或先 source ESP-IDF 的 export.sh
 bash tools/build_all.sh
 bash tools/flash_all.sh -p COM6          # 整片烧录，会清 NVS
-python tools/package_release.py --version v0.0.4   # 出发布包：整片镜像 + 分体 zip + 校验和
+python tools/package_release.py --version v1.0.0   # 出发布包：整片镜像 + 分体 zip + 校验和
 ```
 
 PowerShell：
@@ -311,6 +311,13 @@ RID `0x1b64e0` 字节（加雷达页后增大）。RID 构建末尾会出现一�
 - 根目录 CMake 增加 `../common/panel` 与 `../common/dualboot` 组件。
 
 ## 版本历史
+
+### v1.0.0 — 首个正式版：双固件重新构建 + RID 客户端同步
+
+- **版本里程碑**：launcher / SDR / C-RID 三个固件按当前源码重新构建并打包；功能与 v0.0.6 一致（TFT 历史记录页、TFT 雷达页、内置网页高德地图、无屏 BOOT 键切换）。
+- **RID 固件保持 2.1.1**：与 [esp32-ChinaRemoteID_Scan_Sim](https://github.com/sd1471123/esp32-ChinaRemoteID_Scan_Sim) 的网页与 RID 代码保持同步，接收模式隐藏「广播标准」的行为不变。
+- **RID 客户端快照同步**：本仓库 `rid/android/` 历史快照同步了上游 App 的修复——历史轨迹容量条按字节计算、接收模式隐藏「RID 标准」、地图图例合并为一行、蓝牙模式可读取固件版本。
+- **升级兼容**：分区表、BLE / HTTPS 接口、ridlog 记录格式（64 B/条）均未变，可直接覆盖升级。
 
 ### v0.0.6 — TFT 历史记录页 + 内置网页切换高德地图
 
