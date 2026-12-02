@@ -2,6 +2,10 @@
 #pragma once
 #include <stdint.h>
 
+/* 板载按键与状态灯 */
+#define BOARD_BOOT_BTN_GPIO   28
+#define BOARD_STATUS_LED_GPIO 27
+
 /* LCD (SPI2_HOST). The panel header is GND VCC SCL SDI RESET AO CS BL,
  * where AO is the A0/DC line and SDI is MOSI (write-only, no MISO). */
 #define LCD_PIN_SCK   6

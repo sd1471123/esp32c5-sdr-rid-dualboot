@@ -1,7 +1,7 @@
 /* Non-blocking buzzer on a plain GPIO. Patterns are millisecond on/off pairs;
  * a higher-priority pattern preempts the one currently sounding. */
 #include "buzzer.h"
-#include "board_c5_lcd.h"
+#include "board.h"
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"

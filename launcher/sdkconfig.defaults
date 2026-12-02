@@ -1,5 +1,5 @@
-# launcher — ESP32-C5 / 16 MB, 与 SDR / RID 共用同一份分区表
-CONFIG_IDF_TARGET="esp32c5"
+# launcher — ESP32-C5 / ESP32-S3，16 MB，与 SDR / RID 共用同一份分区表
+# 目标芯片由 idf.py set-target 决定（sdkconfig 里不要写死 CONFIG_IDF_TARGET）
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
 CONFIG_PARTITION_TABLE_CUSTOM=y

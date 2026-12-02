@@ -1,6 +1,7 @@
 /* ESP32-C5-DevKitC-1 板载 WS2812（GPIO27），由 RMT 产生单总线时序。
  * 只给 launcher 用：无屏幕时红/蓝闪两下表示将要启动的固件。 */
 #include "status_led.h"
+#include "board.h"
 
 #include "driver/rmt_encoder.h"
 #include "driver/rmt_tx.h"
@@ -10,7 +11,7 @@
 
 static const char *TAG = "status_led";
 
-#define STATUS_LED_GPIO 27
+#define STATUS_LED_GPIO BOARD_STATUS_LED_GPIO
 #define LED_RESOLUTION_HZ 20000000u /* 50 ns per tick */
 /* WS2812B timing in 50 ns ticks: bit period 25 ticks = 1.25 us. */
 #define LED_T0H 8

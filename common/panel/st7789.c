@@ -4,15 +4,19 @@
  * byte-swap RGB565 pixels; it lives on the heap so the C5 SRAM window reserved
  * for the RF dump stays clear of static data. */
 #include "st7789.h"
-#include "board_c5_lcd.h"
+#include "board.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_heap_caps.h"
 #include "esp_rom_gpio.h"
 #include "esp_rom_sys.h"
 #include "soc/gpio_sig_map.h"
+#if CONFIG_IDF_TARGET_ESP32S3
+#include "driver/ledc.h"
+#else
 #include "soc/ledc_struct.h"
 #include "soc/pcr_struct.h"
+#endif
 #include <string.h>
 
 #define LCD_SPI_HOST SPI2_HOST
@@ -56,6 +60,29 @@
 static bool bl_pwm_ready;
 
 static void backlight_pwm_init(void) {
+#if CONFIG_IDF_TARGET_ESP32S3
+    /* S3 走标准 LEDC 驱动：5 kHz / 12 bit，和 C5 手写寄存器的频率一致。
+     * 与是否接屏无关，接上同款屏即可调亮度。 */
+    const ledc_timer_config_t timer = {
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .duty_resolution = LEDC_TIMER_12_BIT,
+        .timer_num = LEDC_TIMER_0,
+        .freq_hz = 5000,
+        .clk_cfg = LEDC_AUTO_CLK,
+    };
+    if (ledc_timer_config(&timer) != ESP_OK) return;
+    const ledc_channel_config_t ch = {
+        .gpio_num = LCD_PIN_BL,
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .channel = LEDC_CHANNEL_0,
+        .intr_type = LEDC_INTR_DISABLE,
+        .timer_sel = LEDC_TIMER_0,
+        .duty = 0,
+        .hpoint = 0,
+    };
+    if (ledc_channel_config(&ch) != ESP_OK) return;
+    bl_pwm_ready = true;
+#else
     /* Clock tree first, and in this order. Two separate gates exist on C5:
      * ledc_clk_en is the APB bus clock for the register file, ledc_sclk_en is
      * the functional clock the timer counts on. The driver enables both; writing
@@ -118,9 +145,19 @@ static void backlight_pwm_init(void) {
         esp_rom_gpio_connect_out_signal(LCD_PIN_BL, SIG_GPIO_OUT_IDX, false, false);
         gpio_set_level(LCD_PIN_BL, 1);
     }
+#endif
 }
 
 void lcd_backlight_set(uint8_t pct) {
+#if CONFIG_IDF_TARGET_ESP32S3
+    if (pct > 100) pct = 100;
+    if (!bl_pwm_ready) {
+        gpio_set_level(LCD_PIN_BL, 1);
+        return;
+    }
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, (4095u * pct) / 100u);
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+#else
     if (pct > 100) pct = 100;
     if (!bl_pwm_ready) {
         /* PWM never came up (see the counter probe in the init above), so the
@@ -135,6 +172,7 @@ void lcd_backlight_set(uint8_t pct) {
     ch->duty_init.duty = (uint32_t)pct * BL_DUTY_FULL / 100u << 4;
     ch->conf1.duty_start = 1;
     ch->conf0.para_up = 1;
+#endif
 }
 
 /* Controller on the 8-pin GMT032-8P-SPI module is an ST7789 (240x320). An

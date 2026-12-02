@@ -207,7 +207,7 @@ C5mix/
 
 | 文件 | 谁在用 | 引脚定义 |
 |---|---|---|
-| `common/panel/st7789.c` | launcher、C-RID | `common/panel/board_c5_lcd.h` |
+| `common/panel/st7789.c` | launcher、C-RID | `common/panel/board.h`（C5 → `board_c5_lcd.h`，S3 → `board_s3.h`） |
 | `sdr/main/local_ui/st7789.c` | SDR 固件 | `sdr/main/local_ui/board_c5_lcd.h` |
 
 `st7789.c` 顶部集中放着 `LCD_SPI_HZ`、`LCD_OFS_X/Y`、`LCD_INVERT_DATA`、`LCD_MADCTL_LAND/PORT`、`LCD_CTRL_ILI9341`、`LCD_SWAP_*`、`LCD_SELFTEST`，全部带 `#ifndef`，所以命令行 `-D` 覆盖比改源码更安全。
@@ -217,7 +217,7 @@ C5mix/
 | 场景 | 按键 |
 |---|---|
 | 开机菜单 | `←` 或 `B` = 进 SDR；`→` 或 `M` = 进 C-RID；`R` = 切背光 |
-| 无屏核心板 | 开机 **5 秒内**按板载 BOOT（GPIO28）进入无屏选择：每按一次在两个固件间切换，板载 RGB（GPIO27）闪 2 下，**红色 = SDR 频谱，蓝色 = C-RID**；最后一次按键 **5 秒后自动启动**。不按 BOOT 则一直停在菜单，不影响带屏设备 |
+| 无屏核心板 | 开机 **5 秒内**按板载 BOOT（C5 GPIO28 / S3 GPIO0）进入无屏选择：每按一次在两个固件间切换，板载 RGB（C5 GPIO27 / S3 GPIO48）闪 2 下，**红色 = SDR 频谱，蓝色 = C-RID**；最后一次按键 **5 秒后自动启动**。不按 BOOT 则一直停在菜单，不影响带屏设备 |
 | SDR 固件 | 原有全部操作不变：`←/→` 走信道，`B` 切频段，`M` 切模式，`R` 短按转屏 / 长按 **5 秒**恢复出厂 |
 | SDR 固件 | 组合键：`B + ←/→` 调上限、`M + ←/→` 调下限、`R + ←/→` 切背光、`← + →` 同时静音（静音状态存 NVS，开机延续） |
 | SDR 固件 | **新增**：`B + M` 同时按住 1.5 秒 → 回开机菜单 |
@@ -288,6 +288,10 @@ RID `0x1b64e0` 字节（加雷达页后增大）。RID 构建末尾会出现一�
 `Part 'factory' 0/0 @ 0x20000 size 0x100000 (overflow ...)` 警告——那是共用分区表里
 1 MB 的 launcher 槽装不下 RID 镜像，**是预期的**：RID 只会烧进 3 MB 的 `rid_a` / `rid_b`，
 不影响使用。
+
+**ESP32-S3**：launcher 与 C-RID 可以用 `idf.py set-target esp32s3` 直接编译，板级引脚集中在
+`common/panel/board_s3.h`（BOOT=GPIO0、RGB=GPIO48，LCD 与 C5 相同）。SDR 固件目前只在 C5 上验证过，
+S3 分支属于实验性，未做发布承诺。
 
 ## 各工程改了什么
 

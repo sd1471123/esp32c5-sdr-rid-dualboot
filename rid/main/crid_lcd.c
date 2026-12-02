@@ -1,5 +1,5 @@
 /* 合并工程新增：C-RID 本地 TFT 面板 + 本地配置。
- * 屏幕接线、5 个按键、蜂鸣器与 esp-sdr tft 分支完全一致（见 board_c5_lcd.h）。
+ * 屏幕接线、5 个按键、蜂鸣器与 esp-sdr tft 分支完全一致（见 board.h）。
  * 第 4 页是配置页：按键选择项目、改值、保存到 NVS 并立即生效。
  *
  * 刷新策略：只有在「切页 / 进入退出编辑」时才整屏重画；页内数字、光标变化
@@ -7,7 +7,7 @@
  * 拿它去做 200ms 的周期性刷新。 */
 #include "crid_lcd.h"
 
-#include "board_c5_lcd.h"
+#include "board.h"
 #include "panel_draw.h"
 #include "buttons.h"
 #include "buzzer.h"

@@ -16,6 +16,7 @@
 #include "buttons.h"
 #include "buzzer.h"
 #include "status_led.h"
+#include "board.h"
 
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -28,8 +29,8 @@
 
 static const char *TAG = "launcher";
 
-/* ESP32-C5-DevKitC-1：BOOT 键 GPIO28（低有效、内部上拉），RGB 灯 GPIO27。 */
-#define BOOT_BTN_GPIO 28
+/* 板载按键与状态灯由板级头文件提供（C5: BOOT=28 / RGB=27，S3: BOOT=0 / RGB=48）。 */
+#define BOOT_BTN_GPIO BOARD_BOOT_BTN_GPIO
 #define BOOT_DEBOUNCE_US 30000
 #define HEADLESS_WINDOW_US (5LL * 1000 * 1000)
 #define MODE_RED_R 200

@@ -1,7 +1,7 @@
 /* Five active-low keys with 20 ms debounce, auto-repeat, a 5 s long press on
  * the rotation key, and a LEFT+RIGHT mute chord. */
 #include "buttons.h"
-#include "board_c5_lcd.h"
+#include "board.h"
 #include "driver/gpio.h"
 #include "esp_timer.h"
 #include <string.h>

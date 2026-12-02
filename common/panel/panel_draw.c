@@ -2,7 +2,7 @@
  * esp-sdr's tft branch so the wiring and key timings stay identical. */
 #include "panel_draw.h"
 
-#include "board_c5_lcd.h"
+#include "board.h"
 #include "st7789.h"
 #include "buttons.h"
 #include "buzzer.h"
