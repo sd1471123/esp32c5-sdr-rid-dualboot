@@ -10,6 +10,7 @@
  * 没有屏幕的核心板：开机 5 秒内按板载 BOOT（GPIO28）进入无屏选择，
  * 每次按键在两个固件之间切换，板载 RGB 灯（GPIO27）闪两下，
  * 红色 = SDR 频谱，蓝色 = C-RID；最后一次按键 5 秒后启动。
+ * S3 的 BOOT=GPIO0 与面板 LEFT 同脚，所以任意时刻按 BOOT 都进入无屏选择。
  * 有屏幕的设备不按 BOOT 就一直停在菜单。 */
 #include "dual_boot.h"
 #include "panel_draw.h"
@@ -33,6 +34,10 @@ static const char *TAG = "launcher";
 #define BOOT_BTN_GPIO BOARD_BOOT_BTN_GPIO
 #define BOOT_DEBOUNCE_US 30000
 #define HEADLESS_WINDOW_US (5LL * 1000 * 1000)
+/* S3 的板载 BOOT 就是面板 LEFT（GPIO0），而 panel_init() 在没接屏时也会成功，
+ * 于是按 BOOT 会先被菜单当成“选 SDR”直接启动，红蓝闪灯的无屏选择永远走不到。
+ * 这种板子上把 BOOT 完全留给无屏选择：菜单忽略 LEFT，也不限制在开机 5 秒内。 */
+#define BOOT_IS_PANEL_LEFT (BOARD_BOOT_BTN_GPIO == BTN_PIN_LEFT)
 #define MODE_RED_R 200
 #define MODE_BLUE_B 200
 
@@ -140,6 +145,11 @@ void app_main(void) {
      * 万一 bootloader 因其它 OTA 流程把它当成待确认镜像。 */
     dualboot_confirm_running();
 
+    /* 到了 factory 就说明本次没有正在运行的 OTA 槽，顺手把 otadata 清干净。
+     * 之前 S3 上选的 SDR 还没跑到“交还 launcher”就复位了，残留的有效条目
+     * 让 bootloader 每次都直接进 SDR，菜单和 BOOT 选择再也不出现。 */
+    dualboot_release_to_launcher();
+
     gpio_config_t boot_cfg = {
         .pin_bit_mask = 1ULL << BOOT_BTN_GPIO,
         .mode = GPIO_MODE_INPUT,
@@ -177,7 +187,7 @@ void app_main(void) {
             buttons_poll(&ev);
             const char *label = NULL;
             const char *name = NULL;
-            if (ev.short_press & (1u << UI_BTN_LEFT)) {
+            if (!BOOT_IS_PANEL_LEFT && (ev.short_press & (1u << UI_BTN_LEFT))) {
                 label = DUALBOOT_LABEL_SDR;
                 name = "SDR SPECTRUM";
             } else if (ev.short_press & (1u << UI_BTN_BAND)) {
@@ -205,7 +215,7 @@ void app_main(void) {
 
         /* 无屏幕核心板：开机 5 秒内按 BOOT 进入选择；之后每按一次换一个
          * 固件，最后一次按键 5 秒后启动。有屏幕时不按 BOOT 就一直留在菜单。 */
-        bool window = headless || (now - boot_us <= HEADLESS_WINDOW_US);
+        bool window = headless || BOOT_IS_PANEL_LEFT || (now - boot_us <= HEADLESS_WINDOW_US);
         if (window && boot_button_pressed()) {
             if (!headless) {
                 headless = true;
