@@ -264,8 +264,10 @@ bool sdr_ui_spectrum(unsigned mhz, unsigned n, unsigned rate_code, uint8_t *code
 unsigned sdr_ui_frequency(void) { return frequency_mhz; }
 
 bool sdr_ui_host_active(void) {
-    return host_busy || usb_serial_jtag_is_connected() ||
-           esp_timer_get_time() - host_last_us < 20000000LL;
+    /* 只看“主机最近是否真的发过命令”，不看 USB 是否只是插着。
+     * 否则板子插在电脑上（没有串口程序发命令）本地界面会永远停在主机模式，
+     * 扫描不再推进，看起来就像死机。 */
+    return host_busy || esp_timer_get_time() - host_last_us < 20000000LL;
 }
 #endif
 
@@ -379,6 +381,10 @@ void app_main(void) {
     ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
     burst_serial_init();
 #if CONFIG_ESP_SDR_LOCAL_UI
+    /* Reserve the shared FFT workspace before the panel allocates its buffers:
+     * the snapshot path needs ~8 KB and the panel's own allocations would
+     * otherwise leave too little free heap for it. */
+    (void)spectrum_fft_init();
     local_ui_start();
 #endif
     burst_serial_serve(handle_command);
@@ -402,6 +408,9 @@ static void handle_command(char *line) { handle_command_inner(line); }
 
 static void handle_command_inner(char *line) {
     if (burst_version_command(line)) return;
+#if CONFIG_ESP_SDR_LOCAL_UI
+    if (local_ui_command(line)) return;
+#endif
     if (burst_gpio_command(line)) return;
     if (burst_led_command(line)) return;
     if (burst_beep_command(line)) return;
