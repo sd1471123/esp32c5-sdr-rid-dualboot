@@ -1,4 +1,8 @@
 /* ESP32-S3 burst SDR over native USB Serial/JTAG and UART0. */
+/* S3 的射频只有 2.4G 前端。实测表（docs/rx-controls.md）里 2750 MHz 还能收到、
+ * 2850 MHz 收不到，5180–5800 完全收不到；因此把上限收到 2800，超过直接按
+ * 非法频率拒绝，客户端也就不会再跑“假 5G”了。必须在 include rx_tuning.h 之前定义。 */
+#define RX_FREQ_TARGET_MAX 2800u
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -22,6 +26,7 @@
 #include "burst_serial.h"
 #include "burst_gpio.h"
 #include "burst_version.h"
+#include "dual_boot.h"
 #include "rx_recalibration.h"
 #include "rx_tuning.h"
 #include "rx_lo.h"
@@ -65,7 +70,7 @@ static void s3_tune(unsigned mhz) {
 }
 
 #define S3_FREQ_MIN RX_FREQ_MIN
-#define S3_FREQ_MAX RX_FREQ_MAX
+#define S3_FREQ_MAX RX_FREQ_TARGET_MAX
 static bool frequency_valid(unsigned mhz) {
     return mhz >= S3_FREQ_MIN && mhz <= S3_FREQ_MAX;
 }
@@ -518,6 +523,10 @@ void app_main(void) {
         e = nvs_flash_init();
     }
     ESP_ERROR_CHECK(e);
+    /* 合并工程：确认本次 OTA 状态后立刻把下一次启动目标交还 launcher，
+     * 这样 S3 每次上电都会先出现 BOOT 无屏选择，而不是一直停在 SDR 槽。 */
+    dualboot_confirm_running();
+    dualboot_release_to_launcher();
     usb_serial_jtag_driver_config_t usb = {.tx_buffer_size = 8192, .rx_buffer_size = 8192};
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
     ESP_ERROR_CHECK(esp_event_loop_create_default());
