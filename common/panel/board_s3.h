@@ -32,11 +32,20 @@
 /* 蜂鸣器按普通 GPIO 驱动。 */
 #define BUZZER_PIN    25
 
+/* PCF8563T 外部 RTC（I2C，7 位地址 0x51）只需 SDA / SCL 两根线，INT、COT 不接。
+ * 选脚依据（ESP32-S3 57x28 板）：已占用 0/1/8/9/24 按键、4/5/6/7/10/23 屏、
+ * 25 蜂鸣器、48 RGB、0 BOOT；不能用 3/45/46 strapping（0 已占）、19/20 USB、
+ * 26~32 Flash/PSRAM、33~37（N16R8 的八线 PSRAM）。GPIO15/16 都在排针上、
+ * 相邻好接线，也不与任何板载外设冲突。 */
+#define RTC_I2C_SDA_PIN 15
+#define RTC_I2C_SCL_PIN 16
+
 #define UI_PIN_MASK(n) (UINT64_C(1) << (n))
 
-/* 本地 UI 占用的引脚；串口 GPIO 命令不得触碰。 */
+/* 本地 UI / 板载外设占用的引脚；串口 GPIO 命令不得触碰。 */
 #define UI_RESERVED_PINS                                                                              \
     (UI_PIN_MASK(BUZZER_PIN) | UI_PIN_MASK(BTN_PIN_LEFT) | UI_PIN_MASK(BTN_PIN_MODE) |                \
      UI_PIN_MASK(BTN_PIN_BAND) | UI_PIN_MASK(BTN_PIN_ROT) | UI_PIN_MASK(BTN_PIN_RIGHT) |              \
      UI_PIN_MASK(LCD_PIN_SCK) | UI_PIN_MASK(LCD_PIN_MOSI) | UI_PIN_MASK(LCD_PIN_CS) |                 \
-     UI_PIN_MASK(LCD_PIN_DC) | UI_PIN_MASK(LCD_PIN_RST) | UI_PIN_MASK(LCD_PIN_BL))
+     UI_PIN_MASK(LCD_PIN_DC) | UI_PIN_MASK(LCD_PIN_RST) | UI_PIN_MASK(LCD_PIN_BL) |                   \
+     UI_PIN_MASK(RTC_I2C_SDA_PIN) | UI_PIN_MASK(RTC_I2C_SCL_PIN))

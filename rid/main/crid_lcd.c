@@ -17,6 +17,7 @@
 #include "crid_log.h"
 #include "crid_web.h"
 #include "crid_wifi.h"
+#include "crid_time.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -901,7 +902,7 @@ static void render_target_detail(void) {
 
 static void about_build_rows(void) {
     const esp_app_desc_t *desc = esp_app_get_description();
-    rows_begin(6);
+    rows_begin(7);
     lcd_row_t *r;
     int y = 26;
 
@@ -913,6 +914,15 @@ static void about_build_rows(void) {
     r = row_add(y, ABOUT_ROW_H, 2, ABOUT_XVAL, COL_DIM, COL_ACCENT, COL_BG);
     row_label(r, "PART ");
     row_value(r, "%s", dualboot_running_label());
+    y += ABOUT_ROW_H;
+
+    /* RTC 状态：none = 未接 PCF8563；OK = 上电已恢复时间；VL! = 电池失效/时间无效 */
+    r = row_add(y, ABOUT_ROW_H, 2, ABOUT_XVAL, COL_DIM,
+                crid_time_rtc_valid() ? COL_ACCENT : COL_DIM, COL_BG);
+    row_label(r, "RTC  ");
+    if (!crid_time_rtc_present())      row_value(r, "none");
+    else if (crid_time_rtc_valid())    row_value(r, "PCF8563 OK");
+    else                               row_value(r, "PCF8563 VL!");
     y += ABOUT_ROW_H;
 
     r = row_add(y, ABOUT_ROW_H, 2, ABOUT_XVAL, COL_DIM, COL_TEXT, COL_BG);
@@ -939,10 +949,10 @@ static void render_about(void) {
     render_header("C-RID  ABOUT", COL_AMBER);
     about_build_rows();
     rows_paint();
-    panel_hline(0, 146, PANEL_W, COL_GRID);
-    panel_text(8, 154, "HOLD B+M -> menu", COL_AMBER, COL_BG, false, 2);
-    panel_text(8, 178, "R+LR:light  L+R:mute", COL_DIM, COL_BG, false, 1);
-    panel_text(8, 200, "CFG: Btap enters EDIT", COL_DIM, COL_BG, false, 1);
+    panel_hline(0, 158, PANEL_W, COL_GRID);
+    panel_text(8, 164, "HOLD B+M -> menu", COL_AMBER, COL_BG, false, 2);
+    panel_text(8, 192, "R+LR:light  L+R:mute", COL_DIM, COL_BG, false, 1);
+    panel_text(8, 212, "CFG: Btap enters EDIT", COL_DIM, COL_BG, false, 1);
 }
 
 /* 关于页只有 LIGHT 会变，其余是常量。 */
