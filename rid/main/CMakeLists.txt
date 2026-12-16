@@ -5,7 +5,6 @@ idf_component_register(
         crid_messages.c
         crid_gb46750.c
         crid_time.c
-        crid_rtc.c
         crid_wifi.c
         crid_patrol.c
         crid_web.c
@@ -17,6 +16,7 @@ idf_component_register(
     INCLUDE_DIRS "."
     REQUIRES
         panel
+        rtc
         dualboot
         esp_wifi
         nvs_flash

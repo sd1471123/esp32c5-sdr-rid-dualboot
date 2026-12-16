@@ -2,6 +2,7 @@
 #define CRID_RTC_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
 
@@ -72,6 +73,38 @@ bool crid_rtc_read_epoch_ms(uint64_t *out_epoch_ms);
  * @return true = 写入成功且回读时间与写入值相差不超过 2 秒
  */
 bool crid_rtc_write_epoch_ms(uint64_t epoch_ms);
+
+/* 界面显示用的本地时区偏移（分钟）：RTC 内部按 UTC 存储。
+ * 默认按北京时间 UTC+8；网页/手机授时时会上报手机时区偏移并保存到 NVS，
+ * 这样外国用户也能直接看到自己当地的时间。东区为正、西区为负。 */
+#define RTC_DISPLAY_TZ_OFFSET_MIN 480
+#define RTC_TZ_MIN_OFFSET (-720)   /* UTC-12:00 */
+#define RTC_TZ_MAX_OFFSET 840      /* UTC+14:00 */
+
+/**
+ * @brief 当前显示用本地时区相对 UTC 的分钟偏移（东区为正）
+ *
+ * 首次调用时从 NVS 读取（键 crid/tzoff），没有保存过则返回默认 480（UTC+8）。
+ */
+int crid_rtc_tz_offset_min(void);
+
+/**
+ * @brief 设置并保存显示时区偏移到 NVS
+ *
+ * 只接受 -720..840 的合法偏移，非法值直接忽略；网页授时时调用。
+ */
+void crid_rtc_tz_set_offset_min(int minutes);
+
+/**
+ * @brief 把 UTC Unix 毫秒格式化为本地时间字符串（带日期的显示辅助）
+ *
+ * @param epoch_ms      UTC Unix 毫秒
+ * @param tz_offset_min 本地时区相对 UTC 的分钟数（北京时间 = 480）
+ * @param out           输出缓冲区（建议 >= 16 字节）
+ * @param out_len       缓冲区长度
+ */
+void crid_rtc_fmt_hhmm(uint64_t epoch_ms, int tz_offset_min, char *out, size_t out_len);
+void crid_rtc_fmt_md_hm(uint64_t epoch_ms, int tz_offset_min, char *out, size_t out_len);
 
 #ifdef __cplusplus
 }

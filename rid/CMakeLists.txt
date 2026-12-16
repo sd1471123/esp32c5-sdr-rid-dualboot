@@ -20,7 +20,8 @@ cmake_minimum_required(VERSION 3.16)
 set(EXTRA_COMPONENT_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/main
                          ${CMAKE_CURRENT_SOURCE_DIR}/components
                          ${CMAKE_CURRENT_SOURCE_DIR}/../common/panel
-                         ${CMAKE_CURRENT_SOURCE_DIR}/../common/dualboot)
+                         ${CMAKE_CURRENT_SOURCE_DIR}/../common/dualboot
+                         ${CMAKE_CURRENT_SOURCE_DIR}/../common/rtc)
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(remoteid_scanner VERSION 2.1.1)

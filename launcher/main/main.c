@@ -14,10 +14,12 @@
  * 有屏幕的设备不按 BOOT 就一直停在菜单。 */
 #include "dual_boot.h"
 #include "panel_draw.h"
+#include "font7x12.h"
 #include "buttons.h"
 #include "buzzer.h"
 #include "status_led.h"
 #include "board.h"
+#include "crid_rtc.h"
 
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -26,6 +28,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
+#include <stdio.h>
 #include <string.h>
 
 static const char *TAG = "launcher";
@@ -42,6 +45,31 @@ static const char *TAG = "launcher";
 #define MODE_BLUE_B 200
 
 static bool s_panel_ok;
+
+/* 菜单底部右侧的本地时间（UTC+8）。时间源是开机时从 PCF8563 读到的 UTC 毫秒，
+ * 之后用 esp_timer 单调时钟推进；没接 RTC 或 VL 置位时显示 --:--。 */
+static bool s_rtc_ok;
+static int64_t s_rtc_epoch_ms;
+static int64_t s_rtc_boot_us;
+static char s_clock_last[8];
+
+static void draw_clock(bool force) {
+    if (!s_panel_ok) return;
+    char buf[8];
+    if (s_rtc_ok) {
+        int64_t now_ms = s_rtc_epoch_ms + (esp_timer_get_time() - s_rtc_boot_us) / 1000;
+        crid_rtc_fmt_hhmm((uint64_t)now_ms, crid_rtc_tz_offset_min(), buf, sizeof(buf));
+    } else {
+        snprintf(buf, sizeof(buf), "--:--");
+    }
+    if (!force && strcmp(buf, s_clock_last) == 0) return;
+    snprintf(s_clock_last, sizeof(s_clock_last), "%s", buf);
+    /* 7x12 单倍，5 字符宽 39px，靠右留 10px；底部提示行只到 x≈261，不会重叠 */
+    const unsigned w = 5 * (FONT7X12_W + 1) - 1;
+    const unsigned x = PANEL_W - 10 - w;
+    panel_rect(x, 212, PANEL_W - x, 26, COL_BG);
+    panel_text(x, 214, buf, s_rtc_ok ? COL_TEXT : COL_DIM, COL_BG, true, 1);
+}
 
 static void draw_menu(void) {
     panel_fill(COL_BG);
@@ -68,6 +96,7 @@ static void draw_menu(void) {
 
     panel_hline(0, 210, PANEL_W, COL_GRID);
     panel_text(10, 216, "LEFT/B: SDR   RIGHT/M: RID   ROT: light", COL_DIM, COL_BG, false, 1);
+    draw_clock(true);
 }
 
 static void show_booting(const char *label, const char *name) {
@@ -167,6 +196,15 @@ void app_main(void) {
          * now that the timer is really running (XTAL-clocked), otherwise the menu
          * would come up dark. */
         panel_backlight(100);
+        /* 菜单显示时间：探测 PCF8563 并读一次；没接模块只是不显示时间，不影响菜单。 */
+        if (crid_rtc_init() == ESP_OK) {
+            uint64_t ms = 0;
+            if (crid_rtc_read_epoch_ms(&ms)) {
+                s_rtc_epoch_ms = (int64_t)ms;
+                s_rtc_boot_us = esp_timer_get_time();
+                s_rtc_ok = true;
+            }
+        }
         draw_menu();
     }
     buzzer_play(UI_BUZZ_BOOT);
@@ -178,6 +216,7 @@ void app_main(void) {
     const char *sel_label = NULL;
     const char *sel_name = NULL;
     int64_t last_press_us = 0;
+    int64_t last_clock_us = 0;
 
     for (;;) {
         int64_t now = esp_timer_get_time();
@@ -237,6 +276,11 @@ void app_main(void) {
             boot_selected(sel_label, sel_name);
             /* 启动失败：再等 5 秒重试，避免刷屏。 */
             last_press_us = esp_timer_get_time();
+        }
+        /* 菜单时间每 200ms 检查一次，只有分钟变化时才局部重画右上区域。 */
+        if (s_panel_ok && !headless && now - last_clock_us >= 200000) {
+            last_clock_us = now;
+            draw_clock(false);
         }
         vTaskDelay(pdMS_TO_TICKS(20));
     }

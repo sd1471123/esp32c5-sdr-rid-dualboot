@@ -21,10 +21,12 @@
 
 #include "board.h"
 #include "driver/i2c_master.h"
+#include "nvs.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include <stdio.h>
 #include <string.h>
 
 static const char *TAG = "CN_C-RID_RTC";
@@ -373,4 +375,87 @@ bool crid_rtc_write_epoch_ms(uint64_t epoch_ms) {
 
     s_state = CRID_RTC_STATE_OK;
     return true;
+}
+
+/* 把 UTC 毫秒换算成本地时刻；返回 false 表示输入为 0（未校准）。 */
+static bool local_parts(uint64_t epoch_ms, int tz_offset_min,
+                        int *out_y, unsigned *out_m, unsigned *out_d,
+                        unsigned *out_h, unsigned *out_min) {
+    if (epoch_ms == 0) return false;
+    int64_t sec = (int64_t)(epoch_ms / 1000ULL) + (int64_t)tz_offset_min * 60;
+    if (sec < 0) return false;
+    const int64_t days = sec / 86400;
+    const uint32_t sod = (uint32_t)(sec % 86400);
+    civil_from_days(days, out_y, out_m, out_d);
+    *out_h = sod / 3600u;
+    *out_min = (sod % 3600u) / 60u;
+    return true;
+}
+
+/* ---------------- 显示时区偏移（网页授时时上报，存 NVS） ---------------- */
+
+#define RTC_TZ_NVS_NAMESPACE "crid"
+#define RTC_TZ_NVS_KEY       "tzoff"
+
+static int s_tz_offset_min;
+static bool s_tz_loaded;
+
+static int tz_load(void) {
+    if (s_tz_loaded) return s_tz_offset_min;
+    s_tz_loaded = true;
+    s_tz_offset_min = RTC_DISPLAY_TZ_OFFSET_MIN;
+    nvs_handle_t h;
+    if (nvs_open(RTC_TZ_NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        int32_t v = 0;
+        if (nvs_get_i32(h, RTC_TZ_NVS_KEY, &v) == ESP_OK &&
+            v >= RTC_TZ_MIN_OFFSET && v <= RTC_TZ_MAX_OFFSET) {
+            s_tz_offset_min = (int)v;
+        }
+        nvs_close(h);
+    }
+    return s_tz_offset_min;
+}
+
+int crid_rtc_tz_offset_min(void) {
+    return tz_load();
+}
+
+void crid_rtc_tz_set_offset_min(int minutes) {
+    if (minutes < RTC_TZ_MIN_OFFSET || minutes > RTC_TZ_MAX_OFFSET) return;
+    if (minutes == tz_load()) return;
+    s_tz_offset_min = minutes;
+    s_tz_loaded = true;
+
+    nvs_handle_t h;
+    if (nvs_open(RTC_TZ_NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_set_i32(h, RTC_TZ_NVS_KEY, (int32_t)minutes) == ESP_OK) nvs_commit(h);
+        nvs_close(h);
+    }
+    const int abs_m = minutes < 0 ? -minutes : minutes;
+    ESP_LOGI(TAG, "显示时区偏移已更新: UTC%c%d:%02d（%d 分钟），已存 NVS",
+             minutes < 0 ? '-' : '+', abs_m / 60, abs_m % 60, minutes);
+}
+
+void crid_rtc_fmt_hhmm(uint64_t epoch_ms, int tz_offset_min, char *out, size_t out_len) {
+    if (!out || out_len == 0) return;
+    int y = 0;
+    unsigned mo = 0, d = 0, h = 0, mi = 0;
+    if (!local_parts(epoch_ms, tz_offset_min, &y, &mo, &d, &h, &mi)) {
+        snprintf(out, out_len, "--:--");
+        return;
+    }
+    (void)y; (void)mo; (void)d;
+    snprintf(out, out_len, "%02u:%02u", h, mi);
+}
+
+void crid_rtc_fmt_md_hm(uint64_t epoch_ms, int tz_offset_min, char *out, size_t out_len) {
+    if (!out || out_len == 0) return;
+    int y = 0;
+    unsigned mo = 0, d = 0, h = 0, mi = 0;
+    if (!local_parts(epoch_ms, tz_offset_min, &y, &mo, &d, &h, &mi)) {
+        snprintf(out, out_len, "--");
+        return;
+    }
+    (void)y;
+    snprintf(out, out_len, "%02u-%02u %02u:%02u", mo, d, h, mi);
 }

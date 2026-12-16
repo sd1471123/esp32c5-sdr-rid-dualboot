@@ -9,6 +9,7 @@
 
 #include "board.h"
 #include "panel_draw.h"
+#include "font7x12.h"
 #include "buttons.h"
 #include "buzzer.h"
 #include "dual_boot.h"
@@ -18,6 +19,7 @@
 #include "crid_web.h"
 #include "crid_wifi.h"
 #include "crid_time.h"
+#include "crid_rtc.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -268,12 +270,33 @@ static const char *proto_name(uint8_t p) {
  * 标题用 7x12 小字，一行就够，把纵向空间还给正文。 */
 #define HDR_H 22
 
+/* 标题栏右上角常驻本地时间 HH:MM（7x12 单倍，5 字符宽 39px，靠右留 8px）。
+ * 标题最长约 20 字符（5x7 放大 2 倍，到 x≈246），和时钟之间仍有空隙。
+ * 时间来自 crid_time（上电由 RTC 恢复 / 网页授时校准），按 UTC+8 显示。 */
+#define CLOCK_W (5 * (FONT7X12_W + 1) - 1)
+#define CLOCK_X (PANEL_W - 8 - CLOCK_W)
+static char s_clock_str[8];   /* 上次画到屏上的字符串，没变就不重画 */
+
+static void clock_paint(bool force) {
+    uint64_t now = crid_time_epoch_ms();
+    char buf[8];
+    crid_rtc_fmt_hhmm(now, crid_rtc_tz_offset_min(), buf, sizeof(buf));
+    const bool ok = (now != 0);
+    if (!force && strcmp(buf, s_clock_str) == 0) return;
+    snprintf(s_clock_str, sizeof(s_clock_str), "%s", buf);
+    panel_rect(CLOCK_X, 0, PANEL_W - CLOCK_X, HDR_H - 1, COL_PANEL);
+    panel_text(CLOCK_X, (HDR_H - FONT7X12_H) / 2, buf,
+               ok ? COL_TEXT : COL_DIM, COL_PANEL, true, 1);
+}
+
 static void render_header(const char *title, uint16_t accent) {
     panel_rect(0, 0, PANEL_W, HDR_H, COL_PANEL);
     panel_hline(0, HDR_H - 1, PANEL_W, accent);
     panel_text(8, 4, title, accent, COL_PANEL, false, 2);
     /* 右上角不再常驻 B%：最小号灰字在 320 宽标题上会和长标题重叠、看不清。
-     * 背光档位改到「关于页」用大字显示；切换时明暗变化 + 蜂鸣即是反馈。 */
+     * 背光档位改到「关于页」用大字显示；切换时明暗变化 + 蜂鸣即是反馈。
+     * 右上角现在改放时间，标题画完紧接着补时钟（整条标题栏刚清过，强制重画）。 */
+    clock_paint(true);
 }
 
 /* ---- 通用「标签固定 + 只刷数值」行 ----
@@ -920,9 +943,21 @@ static void about_build_rows(void) {
     r = row_add(y, ABOUT_ROW_H, 2, ABOUT_XVAL, COL_DIM,
                 crid_time_rtc_valid() ? COL_ACCENT : COL_DIM, COL_BG);
     row_label(r, "RTC  ");
-    if (!crid_time_rtc_present())      row_value(r, "none");
-    else if (crid_time_rtc_valid())    row_value(r, "PCF8563 OK");
-    else                               row_value(r, "PCF8563 VL!");
+    if (!crid_time_rtc_present()) {
+        row_value(r, "none");
+    } else if (crid_time_rtc_valid()) {
+        /* 有效时顺带显示本地日期时间（UTC+8），一眼看出电池是否还在走 */
+        uint64_t now_ms = crid_time_epoch_ms();
+        if (now_ms != 0) {
+            char ts[16];
+            crid_rtc_fmt_md_hm(now_ms, crid_rtc_tz_offset_min(), ts, sizeof(ts));
+            row_value(r, "OK %s", ts);
+        } else {
+            row_value(r, "PCF8563 OK");
+        }
+    } else {
+        row_value(r, "VL! need sync");
+    }
     y += ABOUT_ROW_H;
 
     r = row_add(y, ABOUT_ROW_H, 2, ABOUT_XVAL, COL_DIM, COL_TEXT, COL_BG);
@@ -1358,7 +1393,7 @@ static void layout_sig_sync(void) {
 
 static void lcd_task(void *arg) {
     (void)arg;
-    int64_t last_check = 0, last_paint = 0, menu_chord_us = 0;
+    int64_t last_check = 0, last_paint = 0, last_clock = 0, menu_chord_us = 0;
     int64_t b_hold_us = 0, b_release_us = 0;
     bool b_long_fired = false;
     for (;;) {
@@ -1604,6 +1639,12 @@ static void lcd_task(void *arg) {
             layout_sig_sync();
         } else if (radar_local) {
             radar_refresh();                          /* 量程/高亮变化：只刷雷达动态部分 */
+        }
+
+        /* 标题栏右上角时钟：每分钟才变一次，这里只做字符串比对，变了才重画。 */
+        if (now - last_clock >= 250000) {
+            last_clock = now;
+            clock_paint(false);
         }
 
         /* 周期检查：只做局部刷新。
