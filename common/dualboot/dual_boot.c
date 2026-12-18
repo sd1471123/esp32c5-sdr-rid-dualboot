@@ -13,9 +13,13 @@
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
+#include "nvs.h"
 #include <string.h>
 
 static const char *TAG = "dualboot";
+
+#define DUALBOOT_NVS_NS    "dualboot"
+#define DUALBOOT_KEY_PANEL "panel"
 
 esp_err_t dualboot_confirm_running(void) {
     const esp_partition_t *run = esp_ota_get_running_partition();
@@ -67,4 +71,25 @@ void dualboot_reboot_to_launcher(void) {
 const char *dualboot_running_label(void) {
     const esp_partition_t *run = esp_ota_get_running_partition();
     return (run && run->label[0]) ? run->label : "?";
+}
+
+void dualboot_set_panel_used(bool used) {
+    nvs_handle_t h;
+    if (nvs_open(DUALBOOT_NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGW(TAG, "panel flag: nvs_open failed");
+        return;
+    }
+    if (nvs_set_u8(h, DUALBOOT_KEY_PANEL, used ? 1 : 0) == ESP_OK) nvs_commit(h);
+    nvs_close(h);
+}
+
+bool dualboot_panel_used(void) {
+    nvs_handle_t h;
+    uint8_t v = 0;
+    bool ok = false;
+    if (nvs_open(DUALBOOT_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u8(h, DUALBOOT_KEY_PANEL, &v) == ESP_OK) ok = (v != 0);
+        nvs_close(h);
+    }
+    return ok;
 }

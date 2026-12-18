@@ -36,6 +36,7 @@
 #include "crid_rx.h"
 #include "crid_ble.h"
 #include "crid_lcd.h"
+#include "crid_alert.h"
 #include "dual_boot.h"
 
 static const char *TAG = "ESP32_CRID_STD";
@@ -232,9 +233,25 @@ void app_main(void) {
     crid_config_init_default(&g_config);
     crid_config_load_nvs(&g_config);
 
+    // 4.0 带屏自动关 LED：launcher 用屏幕菜单（按了 LEFT/RIGHT 等面板键）选固件时
+    //     会写共享 NVS 标记；读到该标记即认定带屏设备，自动关闭 LED 提示并保存。
+    //     开机按 BOOT 键的无屏选择流程不写这个标记，LED 保持原配置（默认开）。
+    if (dualboot_panel_used()) {
+        ESP_LOGI(TAG, "launcher 屏幕菜单选择：判定为带屏设备，自动关闭 LED 提示");
+        if (g_config.led_en) {
+            g_config.led_en = 0;
+            crid_config_save_nvs(&g_config);
+        }
+    }
+
     // 4.1 本地 TFT 面板（合并工程新增）：沿用 SDR tft 分支的接线与 5 个按键，
     //     在设备上直接显示 RID 状态 / 收到的目标，并可从面板编辑配置并保存。
     crid_lcd_start(&g_config);
+
+    // 4.2 接收声光提示：panel_init() 已建好蜂鸣器，这里按配置热应用蜂鸣器针脚与 LED。
+    //     （之后网页保存或恢复初始时由 crid_alert_apply() 热更新）
+    crid_alert_init();
+    crid_alert_apply(&g_config);
 
     // 5. 初始化 Wi-Fi（softAP 始终运行：网页配置入口；band 决定 2.4G / 5.8G）
     ret = crid_wifi_init_ap(g_config.band, crid_band_channel(&g_config),

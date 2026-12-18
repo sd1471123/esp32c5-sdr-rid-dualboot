@@ -18,6 +18,7 @@
 #include "esp_wifi_types.h"
 #include "esp_log.h"
 #include "buzzer.h"
+#include "crid_alert.h"
 #include "opendroneid.h"
 #include <string.h>
 #include <time.h>
@@ -439,10 +440,10 @@ static void maybe_log(rx_track_t *t) {
 }
 
 /* ================================================================
- * RX 扫描提示音：跟随刷新节奏（1 秒，与网页 /api/rx 轮询、LCD 目标页一致）。
- * 只有这一轮真的解码到新报文才响，按最近 2 秒内仍在刷新的目标数响 1 / 2 / 3 声
- * （>=3 统一 3 声）；无人机停发后没有新报文，提示音随之停止。
- * 静音由 buzzer_play() 内部的 buzz_enabled 统一处理，无需额外判断。
+ * RX 声光提示：跟随刷新节奏（1 秒，与网页 /api/rx 轮询、LCD 目标页一致）。
+ * 只有这一轮真的解码到新报文才提示，按最近 2 秒内仍在刷新的目标数响 1 / 2 / 3 声
+ * 并让板载 WS2812 同步闪 1 / 2 / 3 下（>=3 统一 3）；无人机停发后没有新报文，提示随之停止。
+ * 蜂鸣器由 buzzer_play() 内部的 buzz_enabled 统一静音；LED 开关/针脚由 crid_alert 管理。
  * ================================================================ */
 static void rx_buzz_task(void *pv) {
     (void)pv;
@@ -462,11 +463,9 @@ static void rx_buzz_task(void *pv) {
             rx_track_t *t = &s_tracks[i];
             if (t->active && (now - t->last_seen_ms) <= 2000) online++;
         }
-        if (online <= 0) continue;              // 没有在线目标不响
+        if (online <= 0) continue;              // 没有在线目标不提示
 
-        if (online >= 3)      buzzer_play(UI_BUZZ_RX_3);
-        else if (online == 2) buzzer_play(UI_BUZZ_RX_2);
-        else                  buzzer_play(UI_BUZZ_RX_1);
+        crid_alert_rx(online);                  // 蜂鸣器 1/2/3 声 + LED 同步闪 1/2/3 下
     }
     s_buzz_task = NULL;
     vTaskDelete(NULL);
@@ -716,6 +715,7 @@ void crid_rx_stop(void) {
     }
     s_task = NULL;
     s_buzz_task = NULL;
+    crid_alert_all_off();   // 停掉正在闪的 LED 提示
 
     if (s_queue) {
         vQueueDelete(s_queue);

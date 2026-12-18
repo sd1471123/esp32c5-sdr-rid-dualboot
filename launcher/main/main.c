@@ -138,10 +138,13 @@ static void show_booting(const char *label, const char *name) {
     panel_text(20, 200, "Return to this menu: B + M hold 1.5s", COL_AMBER, COL_BG, false, 1);
 }
 
-/* 选中固件后统一走这里：上屏提示、切分区、重启；失败就留在菜单。 */
-static void boot_selected(const char *label, const char *name) {
+/* 选中固件后统一走这里：上屏提示、切分区、重启；失败就留在菜单。
+ * screen_menu = true：从屏幕菜单按面板键选的（LEFT/BAND/RIGHT/MODE），说明带屏；
+ * false：开机 5 秒内按 BOOT 键的无屏选择流程。标记写入共享 NVS 供 C-RID 读取。 */
+static void boot_selected(const char *label, const char *name, bool screen_menu) {
     if (s_panel_ok) show_booting(label, name);
     buzzer_play(UI_BUZZ_BOOT);
+    dualboot_set_panel_used(screen_menu);
     vTaskDelay(pdMS_TO_TICKS(350));
     esp_err_t e = dualboot_boot_label(label);
     /* RID 有两个槽：A 槽镜像坏了就退到 B 槽。 */
@@ -289,7 +292,7 @@ void app_main(void) {
                 buzzer_play(UI_BUZZ_BAND);
             }
             if (label) {
-                boot_selected(label, name);
+                boot_selected(label, name, true);
                 continue;
             }
         }
@@ -315,7 +318,7 @@ void app_main(void) {
         }
 
         if (headless && esp_timer_get_time() - last_press_us >= HEADLESS_WINDOW_US) {
-            boot_selected(sel_label, sel_name);
+            boot_selected(sel_label, sel_name, false);
             /* 启动失败：再等 5 秒重试，避免刷屏。 */
             last_press_us = esp_timer_get_time();
         }

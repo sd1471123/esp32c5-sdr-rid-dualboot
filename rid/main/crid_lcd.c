@@ -1684,6 +1684,12 @@ static void lcd_task(void *arg) {
             }
             last_check = now;
         }
+        /* 全局静音也可能被网页「蜂鸣器开关」改动：这里轮询一次，变化即重画图标 */
+        bool muted_now = buzzer_muted();
+        if (muted_now != s_muted) {
+            s_muted = muted_now;
+            mute_icon_paint();
+        }
         vTaskDelay(pdMS_TO_TICKS(40));
     }
 }
