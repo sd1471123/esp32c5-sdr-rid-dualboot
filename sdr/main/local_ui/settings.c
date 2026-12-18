@@ -32,11 +32,11 @@ static void sanitize(ui_settings_t *s) {
     if (s->buzz > 1) s->buzz = 1;
     if (s->mute > 1) s->mute = 1;
     if (s->dfs > 1) s->dfs = 1;
-    /* Only the two presets the chord can reach are valid; anything else in NVS
-     * (an old image, a bad write) snaps to the nearer one. A stored 0 from the
-     * first PWM build lands on 10 % on purpose: booting into a black screen looks
-     * exactly like a bricked board. */
-    s->bright = s->bright >= 55 ? 100 : 10;
+    /* Only the presets the chord can reach are valid; anything else in NVS
+     * (an old image, a bad write) snaps to the nearer one. 0 is now a real
+     * preset (backlight off) and is saved only after an explicit press of the
+     * brightness chord, so keep it across reboots. */
+    s->bright = s->bright >= 55 ? 100 : (s->bright > 0 ? 10 : 0);
     for (unsigned b = 0; b < 2; b++) {
         s->top_db[b] = clamp_db(s->top_db[b], -80, -10);
         s->bottom_db[b] = clamp_db(s->bottom_db[b], -125, -55);

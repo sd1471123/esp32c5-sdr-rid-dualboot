@@ -26,6 +26,9 @@ set(dependencies esp_driver_gpio esp_driver_rmt esp_hw_support esp_phy esp_wifi 
 # the target rather than on CONFIG_ESP_SDR_LOCAL_UI here.
 if(IDF_TARGET STREQUAL "esp32c5")
     list(APPEND dependencies esp_driver_spi)
+    # 顶栏时钟复用共用 PCF8563 驱动。REQUIRES 在 sdkconfig 生成前展开，不能放进
+    # CONFIG_ESP_SDR_LOCAL_UI 块（本地 UI 只支持 C5，所以按 C5 目标加即可）。
+    list(APPEND dependencies rtc)
 endif()
 option(RING_PROBE "Build bounded experimental ring diagnostics (never package)" OFF)
 if(IDF_TARGET STREQUAL "esp32c61" OR IDF_TARGET STREQUAL "esp32c6")
@@ -82,7 +85,6 @@ if(CONFIG_ESP_SDR_LOCAL_UI)
     list(APPEND ui_sources
         "local_ui/st7789.c"
         "local_ui/font5x7.c"
-        "local_ui/font7x12.c"
         "local_ui/settings.c"
         "local_ui/buttons.c"
         "local_ui/buzzer.c"

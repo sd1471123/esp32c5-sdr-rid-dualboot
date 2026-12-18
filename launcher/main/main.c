@@ -14,7 +14,7 @@
  * 有屏幕的设备不按 BOOT 就一直停在菜单。 */
 #include "dual_boot.h"
 #include "panel_draw.h"
-#include "font7x12.h"
+#include "font5x7.h"
 #include "buttons.h"
 #include "buzzer.h"
 #include "status_led.h"
@@ -46,12 +46,18 @@ static const char *TAG = "launcher";
 
 static bool s_panel_ok;
 
-/* 菜单底部右侧的本地时间（UTC+8）。时间源是开机时从 PCF8563 读到的 UTC 毫秒，
- * 之后用 esp_timer 单调时钟推进；没接 RTC 或 VL 置位时显示 --:--。 */
+/* 菜单右上角常驻本地时间，位置/字号与 C-RID 标题栏右上角的时钟一致：
+ * 经典 5x7 放大 2 倍（5 字符宽 58px）、距右边 8 px、在标题栏内垂直居中。
+ * 时间源是开机时从 PCF8563 读到的 UTC 毫秒，之后用 esp_timer 单调时钟推进；
+ * 没接 RTC 或 VL 置位时显示 --:--。 */
+#define MENU_HDR_H 34
+#define CLOCK_W (5 * ((FONT5X7_W + 1) * 2) - 2)
+#define CLOCK_X (PANEL_W - 8 - CLOCK_W)
 static bool s_rtc_ok;
 static int64_t s_rtc_epoch_ms;
 static int64_t s_rtc_boot_us;
 static char s_clock_last[8];
+static bool s_muted;
 
 static void draw_clock(bool force) {
     if (!s_panel_ok) return;
@@ -64,46 +70,71 @@ static void draw_clock(bool force) {
     }
     if (!force && strcmp(buf, s_clock_last) == 0) return;
     snprintf(s_clock_last, sizeof(s_clock_last), "%s", buf);
-    /* 7x12 单倍，5 字符宽 39px，靠右留 10px；底部提示行只到 x≈261，不会重叠 */
-    const unsigned w = 5 * (FONT7X12_W + 1) - 1;
-    const unsigned x = PANEL_W - 10 - w;
-    panel_rect(x, 212, PANEL_W - x, 26, COL_BG);
-    panel_text(x, 214, buf, s_rtc_ok ? COL_TEXT : COL_DIM, COL_BG, true, 1);
+    /* 只清时钟所在的一小块标题栏（不含最下面的分隔线），这样每分钟局部重画时
+     * 不会把标题和分隔线擦掉。 */
+    panel_rect(CLOCK_X, 0, PANEL_W - CLOCK_X, MENU_HDR_H - 1, COL_PANEL);
+    panel_text(CLOCK_X, (MENU_HDR_H - FONT5X7_H * 2) / 2, buf,
+               s_rtc_ok ? COL_TEXT : COL_DIM, COL_PANEL, false, 2);
+}
+
+/* 全局静音图标：与 C-RID 标题栏同款「喇叭 + 叉号」，放在标题与时钟之间
+ * （x=240，宽 10px，两侧各留 4px）。静音状态由 buzzer 驱动统一存 NVS，
+ * launcher / SDR / C-RID 共用同一键；静音时本页所有蜂鸣（选固件、调背光、
+ * 失败提示、开机音）也全部无声。 */
+#define MUTE_ICON_W 10
+#define MUTE_ICON_X (CLOCK_X - 14)
+
+static void mute_icon_paint(void) {
+    panel_rect(MUTE_ICON_X - 2, 0, MUTE_ICON_W + 4, MENU_HDR_H - 1, COL_PANEL);
+    if (!s_muted) return;
+    const unsigned x = MUTE_ICON_X;
+    const unsigned cy = MENU_HDR_H / 2;
+    panel_rect(x, cy - 1, 3, 3, COL_AMBER);
+    panel_rect(x + 2, cy - 3, 2, 7, COL_AMBER);
+    for (unsigned i = 0; i < 4; i++) {
+        panel_rect(x + 6 + i, cy - 2 + i, 1, 1, COL_AMBER);
+        panel_rect(x + 9 - i, cy - 2 + i, 1, 1, COL_AMBER);
+    }
 }
 
 static void draw_menu(void) {
     panel_fill(COL_BG);
 
-    /* 标题条 */
-    panel_rect(0, 0, PANEL_W, 34, COL_PANEL);
-    panel_hline(0, 33, PANEL_W, COL_ACCENT);
+    /* 标题条：右上角留给时钟（与 C-RID 一致），16MB 挪到右下角 */
+    panel_rect(0, 0, PANEL_W, MENU_HDR_H, COL_PANEL);
+    panel_hline(0, MENU_HDR_H - 1, PANEL_W, COL_ACCENT);
     panel_text(10, 8, "ESP32-C5  DUAL BOOT", COL_TEXT, COL_PANEL, false, 2);
-    panel_text(264, 12, "16MB", COL_ACCENT, COL_PANEL, false, 2);
+    draw_clock(true);
+    mute_icon_paint();
 
-    /* 选项卡片：大标题只放短名，说明放到下一行小字，
-     * 这样 320 宽的屏不会被长标题截断（7x12 放大 2 倍是 16px/字符）。 */
+    /* 选项卡片：大标题只放短名（经典 5x7 放大 3 倍，18px/字符、21px 高），
+     * 说明放到下一行小字，这样 320 宽的屏不会被长标题截断。 */
     panel_rect(10, 42, 300, 78, COL_PANEL);
     panel_rect(10, 42, 4, 78, COL_ACCENT);
-    panel_text(24, 52, "< SDR", COL_ACCENT, COL_PANEL, true, 2);
+    panel_text(24, 52, "< SDR", COL_ACCENT, COL_PANEL, false, 3);
     panel_text(24, 80, "SPECTRUM ANALYZER", COL_DIM, COL_PANEL, false, 2);
     panel_text(24, 100, "2.4G / 5.8G   5 keys + ST7789", COL_DIM, COL_PANEL, false, 1);
 
     panel_rect(10, 126, 300, 78, COL_PANEL);
     panel_rect(10, 126, 4, 78, COL_AMBER);
-    panel_text(24, 136, "> C-RID", COL_AMBER, COL_PANEL, true, 2);
+    panel_text(24, 136, "> C-RID", COL_AMBER, COL_PANEL, false, 3);
     panel_text(24, 164, "REMOTE ID  TX/RX", COL_DIM, COL_PANEL, false, 2);
     panel_text(24, 184, "GB42590 / GB46750", COL_DIM, COL_PANEL, false, 1);
 
     panel_hline(0, 210, PANEL_W, COL_GRID);
     panel_text(10, 216, "LEFT/B: SDR   RIGHT/M: RID   ROT: light", COL_DIM, COL_BG, false, 1);
-    draw_clock(true);
+    /* 容量信息放右下角（经典 5x7 放大 2 倍，距右边 10px）；提示行到 x≈255，不重叠 */
+    const unsigned info_w = 4 * ((FONT5X7_W + 1) * 2) - 2;
+    panel_text(PANEL_W - 10 - info_w, 214, "16MB", COL_ACCENT, COL_BG, false, 2);
 }
 
 static void show_booting(const char *label, const char *name) {
     panel_fill(COL_BG);
-    panel_text(20, 60, "BOOTING", COL_TEXT, COL_BG, true, 3);
-    panel_text(20, 110, name, COL_ACCENT, COL_BG, true, 2);
-    panel_printf(20, 160, COL_DIM, COL_BG, false, 2, "partition: %s", label);
+    /* 整页统一用 5x7 字库（big=false）：大字靠整数倍放大，保持与菜单/正文同一套
+     * 经典字形；之前这里的前两行用 7x12，切换模式时看起来像没换字体。 */
+    panel_text(20, 56, "BOOTING", COL_TEXT, COL_BG, false, 4);
+    panel_text(20, 102, name, COL_ACCENT, COL_BG, false, 3);
+    panel_printf(20, 150, COL_DIM, COL_BG, false, 2, "partition: %s", label);
     panel_text(20, 200, "Return to this menu: B + M hold 1.5s", COL_AMBER, COL_BG, false, 1);
 }
 
@@ -170,6 +201,9 @@ void app_main(void) {
     }
     ESP_ERROR_CHECK(err);
 
+    /* 全局静音：与 SDR / C-RID 共用同一个 NVS 键（"crid"/"mute"），先读再响开机音。 */
+    s_muted = buzzer_mute_init(NULL);
+
     /* launcher 自己从 factory 启动，通常没有待确认状态；保留此调用是为了
      * 万一 bootloader 因其它 OTA 流程把它当成待确认镜像。 */
     dualboot_confirm_running();
@@ -224,6 +258,12 @@ void app_main(void) {
         if (!headless && s_panel_ok) {
             ui_button_event_t ev;
             buttons_poll(&ev);
+            if (ev.chord_mute) {
+                /* ← + → 同时按：切换全局静音（三套固件共用），图标立即更新。 */
+                s_muted = buzzer_mute_toggle();
+                mute_icon_paint();
+                buzzer_play(UI_BUZZ_BAND);   /* 静音时被驱动丢弃，解除静音时响一声 */
+            }
             const char *label = NULL;
             const char *name = NULL;
             if (!BOOT_IS_PANEL_LEFT && (ev.short_press & (1u << UI_BTN_LEFT))) {
@@ -239,11 +279,13 @@ void app_main(void) {
                 label = DUALBOOT_LABEL_RID_A;
                 name = "C-RID REMOTE ID";
             } else if (ev.short_press & (1u << UI_BTN_ROT)) {
-                static uint8_t bright = 100;
-                /* Compare against the value: `bright ? 10 : 100` would stick at 10
-                 * because 10 is itself truthy. */
-                bright = (bright == 100) ? 10 : 100;
-                panel_backlight(bright);
+                /* 背光档位：100% -> 10% -> 0%（背光全关）-> 100%。
+                 * 用下标循环而不是真假判断：10 和 0 混在一起没法用布尔表达；
+                 * 0% 时屏是黑的，但 ROT 按键不依赖屏幕，再按一次就回到 100%。 */
+                static const uint8_t k_bright[] = {100, 10, 0};
+                static uint8_t bidx;
+                bidx = (uint8_t)((bidx + 1) % (sizeof(k_bright) / sizeof(k_bright[0])));
+                panel_backlight(k_bright[bidx]);
                 buzzer_play(UI_BUZZ_BAND);
             }
             if (label) {

@@ -3,9 +3,13 @@
 #include "buzzer.h"
 #include "board.h"
 #include "driver/gpio.h"
+#include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+
+#define BUZZ_MUTE_NVS_NS  "crid"
+#define BUZZ_MUTE_NVS_KEY "mute"
 
 typedef struct {
     const uint16_t *pattern; /* 0 terminates */
@@ -41,25 +45,74 @@ static const buzz_pattern_t patterns[UI_BUZZ_COUNT] = {
 };
 
 static QueueHandle_t buzz_queue;
-static bool buzz_enabled = true;
 
-void buzzer_enable(bool enabled) { buzz_enabled = enabled; }
+/* ---- 全局静音：唯一状态存 NVS，三套固件共用 ---- */
+static volatile bool buzz_enabled = true;
+static bool buzz_inited;
+static bool s_muted;
+
+bool buzzer_mute_init(bool *had_key) {
+    bool muted = false, had = false;
+    nvs_handle_t h;
+    if (nvs_open(BUZZ_MUTE_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        uint8_t v = 0;
+        if (nvs_get_u8(h, BUZZ_MUTE_NVS_KEY, &v) == ESP_OK) {
+            muted = (v != 0);
+            had = true;
+        }
+        nvs_close(h);
+    }
+    s_muted = muted;
+    buzz_enabled = !muted;
+    if (had_key) *had_key = had;
+    return muted;
+}
+
+bool buzzer_muted(void) { return s_muted; }
+
+void buzzer_mute_set(bool muted) {
+    s_muted = muted;
+    buzz_enabled = !muted;
+    if (muted) {
+        /* 立刻静音：丢弃排队中的提示音并把引脚拉低，打断正在响的那一声。 */
+        if (buzz_queue) {
+            uint8_t drop;
+            while (xQueueReceive(buzz_queue, &drop, 0) == pdTRUE) {}
+        }
+        if (buzz_inited) gpio_set_level(BUZZER_PIN, 0);
+    }
+    nvs_handle_t h;
+    if (nvs_open(BUZZ_MUTE_NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_set_u8(h, BUZZ_MUTE_NVS_KEY, muted ? 1 : 0) == ESP_OK) nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+bool buzzer_mute_toggle(void) {
+    buzzer_mute_set(!s_muted);
+    return s_muted;
+}
+
+/* 兼容旧接口：全局静音开启时任何调用方都无法绕过它重新打开蜂鸣器。 */
+void buzzer_enable(bool enabled) { buzz_enabled = enabled && !s_muted; }
 
 static void buzzer_task(void *arg) {
     (void)arg;
     uint8_t sound;
     for (;;) {
         if (xQueueReceive(buzz_queue, &sound, portMAX_DELAY) != pdTRUE) continue;
+        if (!buzz_enabled || sound >= UI_BUZZ_COUNT) continue;
         uint8_t priority = patterns[sound].priority;
         const uint16_t *step = patterns[sound].pattern;
         gpio_set_level(BUZZER_PIN, 1);
-        while (*step) {
+        while (*step && buzz_enabled) {
             vTaskDelay(pdMS_TO_TICKS(*step));
             gpio_set_level(BUZZER_PIN, 0);
             step++;
             if (!*step) break;
             vTaskDelay(pdMS_TO_TICKS(*step));
             step++;
+            if (!buzz_enabled) break;
             gpio_set_level(BUZZER_PIN, 1);
             uint8_t next;
             if (xQueuePeek(buzz_queue, &next, 0) == pdTRUE && patterns[next].priority >= priority) break;
@@ -78,6 +131,7 @@ void buzzer_init(void) {
     };
     gpio_config(&config);
     gpio_set_level(BUZZER_PIN, 0);
+    buzz_inited = true;
     buzz_queue = xQueueCreate(8, sizeof(uint8_t));
     if (!buzz_queue) return;
     xTaskCreate(buzzer_task, "ui_buzz", 2048, NULL, 4, NULL);

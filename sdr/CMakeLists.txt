@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
-# 合并工程：共用 dualboot 胶水层（launcher / SDR / RID 三份 app 都需要）。
-list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../common/dualboot")
+# 合并工程：共用 dualboot 胶水层与 PCF8563 RTC 驱动（launcher / SDR / RID 三份 app 都需要）。
+list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../common/dualboot" "${CMAKE_CURRENT_LIST_DIR}/../common/rtc")
 
 # S2 uses the ROM USB-OTG CDC driver; keep its pinned compatibility fix
 # scoped to this target so other chips retain their SDK components.

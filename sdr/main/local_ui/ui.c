@@ -6,11 +6,11 @@
 #include "board_c5_lcd.h"
 #include "st7789.h"
 #include "font5x7.h"
-#include "font7x12.h"
 #include "settings.h"
 #include "buttons.h"
 #include "buzzer.h"
 #include "dual_boot.h"
+#include "crid_rtc.h"
 #include "burst_serial.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -97,7 +97,9 @@ static void trace(const char *fmt, ...) { (void)fmt; }
 #define WF_PUSH_US        200000
 #define OCC_EVENTS        16
 #define MASK_BYTES    (320 * 140 / 4)
-#define TEXT_PIXELS   (320 * 12)
+/* 单行文字最大宽度 320px、高度 FONT5X7_H 行；原来按 7x12 字体留了 12 行，
+ * 统一到经典 5x7 后只需 7 行，省下的 3.2 KB 堆是创建 UI 任务的关键余量。 */
+#define TEXT_PIXELS   (320 * FONT5X7_H)
 
 /* Palette taken from the approved panel design (dark navy + cyan + amber).
  * The drawing areas are pure black: an IPS panel's black level is the floor of
@@ -178,6 +180,11 @@ static uint16_t *spec_cnt;
 static bool have_data;
 static bool muted;
 static bool usb_active;
+/* 顶栏时钟：开机从 PCF8563 读一次 UTC，之后用 esp_timer 推进；没接 RTC 或
+ * VL 置位时显示 --:--，不影响其他功能。 */
+static bool s_rtc_ok;
+static int64_t s_rtc_epoch_ms;
+static int64_t s_rtc_boot_us;
 static bool full_clear = true;
 static int last_step; /* +1 / -1: direction of the last channel step */
 static int sel_x;
@@ -388,9 +395,20 @@ static const char *occ_name(int kind, int idx, char *buf, size_t n) {
     return buf;
 }
 
-/* 当前告警源（仍在持续）对应的柱子画成红色；提示行结束后柱子恢复青色。 */
-static bool occ_alert_is(int kind, int idx) {
-    return occ_alert_kind == kind && occ_alert_idx == idx;
+/* 高占用判定：该信道 / 特殊频段连续 OCC_ALERT_HOLD_US 每次采集都高出底噪 >= 12 dB。
+ * 所有满足条件的检出率条都标红（以前只有当前告警源那一根红），条件消失（掉回
+ * 12 dB 以下，热计时清零）即恢复青色。 */
+static bool occ_high_is(int kind, int idx, uint32_t now_ms) {
+    if (cfg.mode != UI_MODE_SWEEP || usb_active) return false;
+    unsigned hold_ms = OCC_ALERT_HOLD_US / 1000;
+    if (kind == 1) {
+        if (idx < 0 || idx >= (int)GAP_COUNT) return false;
+        return gap_pk[idx] >= 12 && gap_hot_ms[idx] &&
+               (uint32_t)(now_ms - gap_hot_ms[idx]) >= hold_ms;
+    }
+    if (idx < 0 || idx >= 36) return false;
+    return ch_act_db[idx] >= 12 && ch_hot_ms[idx] &&
+           (uint32_t)(now_ms - ch_hot_ms[idx]) >= hold_ms;
 }
 
 static void occ_event_open(uint32_t now_ms, int kind, int idx, unsigned pct, int pk_db) {
@@ -431,11 +449,30 @@ static void occ_alert_end(uint32_t now_ms) {
     occ_alert_slot = -1;
 }
 
-/* 每个扫描 pass 结束后调用一次。只处理当前频段里最强且已持续够久的源。 */
+/* 每个扫描 pass 结束后调用一次。告警提示音/横幅仍只跟踪当前频段里最强且已
+ * 持续够久的那个源；但连续高占用计时对所有信道/特殊频段每次都刷新（即使已有
+ * 告警源在响），这样其他持续高占用也能同时满足标红条件。 */
 static void occ_alert_poll(int64_t now_us) {
     if (cfg.mode != UI_MODE_SWEEP || usb_active) return;
     unsigned count = band_count();
     uint32_t now_ms = (uint32_t)(now_us / 1000);
+    unsigned hold_ms = OCC_ALERT_HOLD_US / 1000;
+
+    for (unsigned c = 0; c < count && c < 36; c++) {
+        if (ch_act_db[c] < 12) {
+            ch_hot_ms[c] = 0;
+            continue;
+        }
+        if (!ch_hot_ms[c]) ch_hot_ms[c] = now_ms ? now_ms : 1;
+    }
+    for (unsigned g = 0; g < gap_count(); g++) {
+        if (gap_pk[g] < 12) {
+            gap_hot_ms[g] = 0;
+            continue;
+        }
+        if (!gap_hot_ms[g]) gap_hot_ms[g] = now_ms ? now_ms : 1;
+    }
+
     if (occ_alert_kind >= 0) {
         bool still = occ_alert_kind ? gap_pk[occ_alert_idx] >= 12 : ch_act_db[occ_alert_idx] >= 12;
         if (still) {
@@ -447,15 +484,11 @@ static void occ_alert_poll(int64_t now_us) {
         }
         occ_alert_end(now_ms);
     }
-    unsigned hold_ms = OCC_ALERT_HOLD_US / 1000;
+
     int best = -1, best_kind = 0;
     unsigned best_occ = 0;
     for (unsigned c = 0; c < count && c < 36; c++) {
-        if (ch_act_db[c] < 12) {
-            ch_hot_ms[c] = 0;
-            continue;
-        }
-        if (!ch_hot_ms[c]) ch_hot_ms[c] = now_ms ? now_ms : 1;
+        if (ch_act_db[c] < 12) continue;
         if (now_ms - ch_hot_ms[c] >= hold_ms && ch_occ[c] > best_occ) {
             best = (int)c;
             best_kind = 0;
@@ -463,11 +496,7 @@ static void occ_alert_poll(int64_t now_us) {
         }
     }
     for (unsigned g = 0; g < gap_count(); g++) {
-        if (gap_pk[g] < 12) {
-            gap_hot_ms[g] = 0;
-            continue;
-        }
-        if (!gap_hot_ms[g]) gap_hot_ms[g] = now_ms ? now_ms : 1;
+        if (gap_pk[g] < 12) continue;
         if (now_ms - gap_hot_ms[g] >= hold_ms && gap_occ[g] > best_occ) {
             best = (int)g;
             best_kind = 1;
@@ -621,11 +650,9 @@ static void layout_build(void) {
                        : (layout_t){30, 30, 150, 180, 140, 320, 0};
 }
 
-static void ui_text(unsigned x, unsigned y, const char *s, uint16_t fg, uint16_t bg, bool big) {
+static void ui_text(unsigned x, unsigned y, const char *s, uint16_t fg, uint16_t bg) {
     if (!text_buf) return;
-    unsigned gw = big ? FONT7X12_W : FONT5X7_W;
-    unsigned gh = big ? FONT7X12_H : FONT5X7_H;
-    unsigned cw = gw + 1;
+    unsigned cw = FONT5X7_W + 1;
     unsigned w_screen = lcd_width(), h_screen = lcd_height();
     unsigned len = (unsigned)strlen(s);
     if (!len || x >= w_screen || y >= h_screen) return;
@@ -633,17 +660,17 @@ static void ui_text(unsigned x, unsigned y, const char *s, uint16_t fg, uint16_t
     if (!len) return;
     unsigned w = len * cw - 1;
     unsigned n = 0;
-    for (unsigned row = 0; row < gh; row++) {
+    for (unsigned row = 0; row < FONT5X7_H; row++) {
         for (unsigned i = 0; i < len; i++) {
             unsigned ch = (unsigned char)s[i];
             unsigned bits = 0;
-            if (ch >= 32 && ch < 127) bits = big ? font7x12[ch - 32][row] : font5x7[ch - 32][row];
-            for (unsigned col = 0; col < gw; col++) text_buf[n++] = ((bits >> col) & 1) ? fg : bg;
+            if (ch >= 32 && ch < 127) bits = font5x7[ch - 32][row];
+            for (unsigned col = 0; col < FONT5X7_W; col++) text_buf[n++] = ((bits >> col) & 1) ? fg : bg;
             if (i + 1 < len) text_buf[n++] = bg;
         }
     }
-    lcd_set_window(x, y, w, gh);
-    lcd_pixels(text_buf, w * gh);
+    lcd_set_window(x, y, w, FONT5X7_H);
+    lcd_pixels(text_buf, w * FONT5X7_H);
 }
 
 static inline void mask_put(unsigned x, unsigned y, unsigned value) {
@@ -685,14 +712,18 @@ static void mask_rect(unsigned x, unsigned y, unsigned w, unsigned h, unsigned i
  * repaint cleared 30 rows and then opened six or seven tiny windows for the
  * pill, labels and icon, so the panel's scan kept cutting across the middle of
  * a half-rebuilt bar. */
-static void mask_text_big(unsigned x, unsigned y, const char *s, unsigned idx) {
+/* Top-bar text: the classic 5x7 font at 1x (6 px advance, 7 px tall),
+ * composed into the same 2-bit mask. Replaced the old 7x12 variant so the
+ * whole UI shares one font family; at 1x the full status line still fits on
+ * one row inside the 30 px bar, with the same cell width density as before. */
+static void mask_text_top(unsigned x, unsigned y, const char *s, unsigned idx) {
     unsigned sw = lcd_width();
-    unsigned n = (unsigned)strlen(s), cw = FONT7X12_W + 1;
-    for (unsigned row = 0; row < FONT7X12_H; row++) {
+    unsigned n = (unsigned)strlen(s), cw = FONT5X7_W + 1;
+    for (unsigned row = 0; row < FONT5X7_H; row++) {
         for (unsigned i = 0; i < n; i++) {
             unsigned ch = (unsigned char)s[i];
-            unsigned bits = (ch >= 32 && ch < 127) ? font7x12[ch - 32][row] : 0;
-            for (unsigned col = 0; col < FONT7X12_W; col++) {
+            unsigned bits = (ch >= 32 && ch < 127) ? font5x7[ch - 32][row] : 0;
+            for (unsigned col = 0; col < FONT5X7_W; col++) {
                 if (!((bits >> col) & 1)) continue;
                 unsigned px = x + i * cw + col;
                 if (px < sw) mask_put(px, y + row, idx);
@@ -760,8 +791,8 @@ static void round_rect_border(unsigned x, unsigned y, unsigned w, unsigned h, un
     }
 }
 
-static unsigned text_w_big(const char *s) {
-    return s[0] ? (unsigned)strlen(s) * (FONT7X12_W + 1) - 1 : 0;
+static unsigned text_w_top(const char *s) {
+    return s[0] ? (unsigned)strlen(s) * (FONT5X7_W + 1) - 1 : 0;
 }
 
 /* Keys are sampled from inside the renderer as well as from the main loop.
@@ -788,6 +819,7 @@ static struct {
     int hint; /* backlight readout in place of the channel text, -1 = none */
     unsigned ch, mhz;
     uint16_t edge;
+    char clock[8]; /* 上次画到屏上的本地时间 HH:MM */
 } top_cache;
 
 static void acquire(void);
@@ -811,7 +843,6 @@ static void maybe_acquire(void) {
 
 static void render_top(unsigned w) {
     unsigned top = layout.top_h;
-    unsigned ty = (top - FONT7X12_H) / 2;
     /* The status bar only changes when a number does, but repainting it every
      * frame blanked and refilled 30 rows, which reads as a flash along the top
      * edge. Keep the last painted state and skip the whole band when nothing
@@ -830,10 +861,17 @@ static void render_top(unsigned w) {
     int hint = (bright_hint_pct >= 0 && esp_timer_get_time() < bright_hint_until)
                    ? bright_hint_pct
                    : -1;
+    char clock[8];
+    if (s_rtc_ok) {
+        int64_t now_ms = s_rtc_epoch_ms + (esp_timer_get_time() - s_rtc_boot_us) / 1000;
+        crid_rtc_fmt_hhmm((uint64_t)now_ms, crid_rtc_tz_offset_min(), clock, sizeof(clock));
+    } else {
+        snprintf(clock, sizeof(clock), "--:--");
+    }
     if (top_cache.valid && top_cache.live == live && top_cache.muted == muted &&
         top_cache.dpk == dpk && top_cache.dact == dact && top_cache.ddet == ddet &&
         top_cache.ch == channel && top_cache.mhz == shown && top_cache.edge == edge0 &&
-        top_cache.hint == hint)
+        top_cache.hint == hint && strcmp(top_cache.clock, clock) == 0)
         return;
 
     /* LIVE changes pk/act/det on every capture, so the cache above misses
@@ -845,7 +883,7 @@ static void render_top(unsigned w) {
     bool structural = !top_cache.valid || top_cache.live != live ||
                       top_cache.muted != muted || top_cache.ch != channel ||
                       top_cache.mhz != shown || top_cache.edge != edge0 ||
-                      top_cache.hint != hint;
+                      top_cache.hint != hint || strcmp(top_cache.clock, clock) != 0;
     if (!structural && now_us - last_top_us < 250000) return;
     last_top_us = now_us;
 
@@ -853,18 +891,26 @@ static void render_top(unsigned w) {
      * bitmap. mask is free here — render_spectrum() clears it before its own
      * pass. Four colours suffice: panel, text, accent, tint. No fill_rect, no
      * text windows and no CS edges between the 30 rows, so the panel scan can
-     * no longer cut through a half-rebuilt status bar. */
+     * no longer cut through a half-rebuilt status bar.
+     *
+     * Classic 5x7 at 1x (6 px advance, 7 px tall) gives room for two rows in
+     * the 30 px bar, so the local clock joins the status bar. */
     unsigned stride = (w + 3) / 4;
     memset(mask, 0, stride * top);
     uint16_t tint = live ? COL_TINT_G : COL_TINT_O;
     uint16_t edge = live ? COL_GREEN : COL_PEAK;
     uint16_t pal[4] = {COL_PANEL, COL_TEXT, edge, tint};
 
-    const char *band = cfg.band == UI_BAND_5G ? "5G" : "2.4G";
-    mask_text_big(4, ty, band, 1);
+    /* 两行单倍 5x7（每行 7 px 高、6 px 步进），30 px 顶栏放得下全部信息 + 时钟：
+     *   row A（y 6..12，药丸 4..14）：频段、模式药丸、静音图标、本地时间 HH:MM
+     *   row B（y 18..24）：PK/ACT/DET 统计、信道/频率（调背光时换 Bxx%） */
+    const unsigned y0 = 6, y1 = 18;
 
-    unsigned bx = 4 + text_w_big(band) + 5;
-    unsigned bw = 46, bh = FONT7X12_H + 8, by = (top - bh) / 2;
+    const char *band = cfg.band == UI_BAND_5G ? "5G" : "2.4G";
+    mask_text_top(4, y0, band, 1);
+
+    unsigned bx = 4 + text_w_top(band) + 5;
+    unsigned bw = text_w_top("SWEEP") + 8, bh = FONT5X7_H + 4, by = 4;
     mask_rect(bx, by, bw, bh, 3);
     mask_rect(bx, by, bw, 1, 2);
     mask_rect(bx, by + bh - 1, bw, 1, 2);
@@ -875,14 +921,20 @@ static void render_top(unsigned w) {
     mask_put(bx, by + bh - 1, 0);
     mask_put(bx + bw - 1, by + bh - 1, 0);
     const char *mode = live ? "LIVE" : "SWEEP";
-    mask_text_big(bx + (bw - text_w_big(mode)) / 2, ty, mode, 2);
+    mask_text_top(bx + (bw - text_w_top(mode)) / 2, y0, mode, 2);
+
+    /* 本地时间 HH:MM 放第一行右侧；静音图标在时钟左侧（与 C-RID / launcher 一致）。 */
+    unsigned ck_w = text_w_top(clock);
+    unsigned cx = (w > 4 + ck_w) ? w - 4 - ck_w : 0;
+    mask_text_top(cx, y0, clock, 1);
+    if (muted) mask_mute_icon(cx > 18 ? cx - 6 : w - 2, y0 + FONT5X7_H / 2);
 
     char line[40];
     if (w >= 300)
         snprintf(line, sizeof(line), "PK%d A%d D%d%%", dpk, dact, ddet);
     else
         snprintf(line, sizeof(line), "P%d D%d%%", dpk, ddet);
-    mask_text_big(bx + bw + 6, ty, line, 1);
+    mask_text_top(4, y1, line, 1);
 
     /* While a brightness preset is being picked the readout takes the place of
      * the channel text: at the 10 % step the panel is dim enough that nothing
@@ -893,10 +945,9 @@ static void render_top(unsigned w) {
         snprintf(line, sizeof(line), "ch%u %uM", band_number(channel), shown);
     else
         snprintf(line, sizeof(line), "%u/%uM", band_number(channel), shown);
-    unsigned tw = text_w_big(line);
+    unsigned tw = text_w_top(line);
     unsigned tx = (w > 4 + tw) ? w - 4 - tw : 0;
-    mask_text_big(tx, ty, line, hint >= 0 ? 2 : 1);
-    if (muted) mask_mute_icon(tx > 12 ? tx - 6 : w - 2, top / 2);
+    mask_text_top(tx, y1, line, hint >= 0 ? 2 : 1);
 
     lcd_draw_bitmap2(0, 0, w, top, mask, pal);
 
@@ -910,6 +961,7 @@ static void render_top(unsigned w) {
     top_cache.mhz = shown;
     top_cache.edge = edge0;
     top_cache.hint = hint;
+    snprintf(top_cache.clock, sizeof(top_cache.clock), "%s", clock);
 }
 
 
@@ -1147,6 +1199,7 @@ static void strip_draw_bar(unsigned i, bool sel) {
     unsigned slot = (x1 >= w) ? (x1 - x0) : (x1 > x0 + 1 ? x1 - x0 - 1 : 1);
     unsigned det = ch_det[i] > 100 ? 100 : ch_det[i];
     unsigned act = ch_act[i] > 100 ? 100 : ch_act[i];
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
 
     lcd_fill_rect(x0, STRIP_ACT_Y, slot, STRIP_BAR_H, sel ? COL_TINT_C : COL_SLOT);
     if (act > 2) {
@@ -1160,7 +1213,7 @@ static void strip_draw_bar(unsigned i, bool sel) {
     if (det > 2) {
         unsigned bw = slot * det / 100;
         lcd_fill_rect(x0, STRIP_DET_Y, bw ? bw : 1, STRIP_BAR_H,
-                      occ_alert_is(0, (int)i) ? COL_RED : COL_USB);
+                      occ_high_is(0, (int)i, now_ms) ? COL_RED : COL_USB);
     }
 }
 
@@ -1169,6 +1222,7 @@ static void strip_draw_bar(unsigned i, bool sel) {
  * number, which is why they are drawn here and not by strip_draw_bar(). */
 static void strip_draw_gap_bars(void) {
     unsigned w = lcd_width();
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
     for (unsigned g = 0; g < gap_count(); g++) {
         unsigned x0 = strip_x(gap_lo(g), w), x1 = strip_x(gap_hi(g), w);
         if (x1 <= x0) continue;
@@ -1185,7 +1239,7 @@ static void strip_draw_gap_bars(void) {
         if (det > 2) {
             unsigned bw = slot * det / 100;
             lcd_fill_rect(x0, STRIP_DET_Y, bw ? bw : 1, STRIP_BAR_H,
-                          occ_alert_is(1, (int)g) ? COL_RED : COL_USB);
+                          occ_high_is(1, (int)g, now_ms) ? COL_RED : COL_USB);
         }
     }
 }
@@ -1205,7 +1259,7 @@ static void strip_draw_labels(unsigned w) {
         if (lx + (int)tw > (int)w - 1) lx = (int)w - 1 - (int)tw;
         bool last_one = i + 1 == count;
         if (!first && !last_one && (unsigned)lx < last + 4) continue;
-        ui_text((unsigned)lx, STRIP_LABEL_Y, label, COL_DIM, COL_STRIP, false);
+        ui_text((unsigned)lx, STRIP_LABEL_Y, label, COL_DIM, COL_STRIP);
         last = (unsigned)(lx + (int)tw);
         first = false;
     }
@@ -1228,7 +1282,7 @@ static void strip_draw_labels(unsigned w) {
         int lx = (int)((x0 + x1) / 2) - (int)(tw / 2);
         if (lx < 1) lx = 1;
         if (lx + (int)tw > (int)w - 1) lx = (int)w - 1 - (int)tw;
-        ui_text((unsigned)lx, STRIP_LABEL_Y, tag, COL_PEAK, COL_STRIP, false);
+        ui_text((unsigned)lx, STRIP_LABEL_Y, tag, COL_PEAK, COL_STRIP);
     }
 }
 
@@ -1527,8 +1581,8 @@ static void strip_draw_summary(unsigned w) {
     strip_sum_color = color;
     strip_sum_hash = hash;
     lcd_fill_rect(0, STRIP_SUM_Y, w, FONT5X7_H, COL_STRIP);
-    ui_text(4, STRIP_SUM_Y, line, color, COL_STRIP, false);
-    if (rw) ui_text(sx, STRIP_SUM_Y, clean, clean_color, COL_STRIP, false);
+    ui_text(4, STRIP_SUM_Y, line, color, COL_STRIP);
+    if (rw) ui_text(sx, STRIP_SUM_Y, clean, clean_color, COL_STRIP);
 }
 
 static void render_strip(unsigned w) {
@@ -1551,7 +1605,7 @@ static void render_strip(unsigned w) {
         if (usb_active) {
             lcd_fill_rect(w / 2 - 18, layout.strip_y + 2, 36, layout.strip_h - 4, COL_STRIP);
             ui_text(w / 2 - 16, layout.strip_y + (layout.strip_h - FONT5X7_H) / 2, "USB", COL_USB,
-                    COL_STRIP, false);
+                    COL_STRIP);
         }
     } else {
         bool alert_changed =
@@ -1609,7 +1663,7 @@ static void render_overlays(unsigned w) {
         snprintf(line, sizeof(line), "RESET %u", left);
         fill_round_rect(6, layout.spec_y + 4, 88, 15, 3, COL_PANEL);
         round_rect_border(6, layout.spec_y + 4, 88, 15, 3, COL_PEAK);
-        ui_text(9, layout.spec_y + 8, line, COL_PEAK, COL_PANEL, false);
+        ui_text(9, layout.spec_y + 8, line, COL_PEAK, COL_PANEL);
     }
 }
 
@@ -1901,13 +1955,15 @@ static void adjust_limit(bool top, int direction) {
     buzzer_play(top ? UI_BUZZ_TOP : UI_BUZZ_BOTTOM);
 }
 
-/* Backlight presets, chord: hold the rotary knob, then LEFT/RIGHT. Only two
- * steps are exposed. 5 kHz PWM at 25-75 % puts drifting horizontal bands on this
- * glass (the 90 mA LED pulses modulate the rail the panel's VCOM sits on), and
- * neither a higher switching frequency nor a finer resolution cleared them; the
- * two ends of the range are the duties that measured clean. Either direction
- * toggles, so a tap always gets you to the other one. */
-static const uint8_t k_bright[] = {10, 100};
+/* Backlight presets, chord: hold the rotary knob, then LEFT/RIGHT. Three
+ * steps: 0 %, 10 % and 100 %. 5 kHz PWM at intermediate duties (25-75 %) puts
+ * drifting horizontal bands on this glass (the 90 mA LED pulses modulate the
+ * rail the panel's VCOM sits on), and neither a higher switching frequency nor
+ * a finer resolution cleared them; off, 10 % and 100 % are the duties that
+ * measured clean. RIGHT steps brighter, LEFT dimmer, clamping at the ends
+ * instead of wrapping; 0 % turns the backlight off, and the buttons do not
+ * depend on the screen, so RIGHT brings it back one step at a time. */
+static const uint8_t k_bright[] = {0, 10, 100};
 #define BRIGHT_STEPS (sizeof(k_bright) / sizeof(k_bright[0]))
 
 static void adjust_brightness(int direction) {
@@ -1915,8 +1971,8 @@ static void adjust_brightness(int direction) {
     for (unsigned i = 0; i < BRIGHT_STEPS; i++)
         if (k_bright[i] <= cfg.bright) cur = i;
     int next = (int)cur + direction;
-    if (next < 0) next = (int)BRIGHT_STEPS - 1;
-    if (next >= (int)BRIGHT_STEPS) next = 0;
+    if (next < 0) next = 0;
+    if (next >= (int)BRIGHT_STEPS) next = (int)BRIGHT_STEPS - 1;
     cfg.bright = k_bright[next];
     lcd_backlight_set(cfg.bright);
     ui_settings_save(&cfg); /* saved the moment it changes, like mute */
@@ -2013,8 +2069,9 @@ static void reset_defaults(void) {
     cfg = fresh;
     apply_stored_scale();
     lcd_backlight_set(cfg.bright);
-    muted = false;
-    buzzer_enable(true);
+    /* 恢复出厂只重置 SDR 自己的设置；全局静音是 launcher / SDR / C-RID 共用状态，
+     * 不在这里取消（静音中长按 R 也不会响重置提示音）。 */
+    cfg.mute = muted ? 1 : 0;
     channel = (uint8_t)middle_index();
     scan_index = 0;
     last_step = 0;
@@ -2039,14 +2096,12 @@ static void reset_defaults(void) {
 }
 
 static void toggle_mute(void) {
-    muted = !muted;
+    /* 全局静音：由 buzzer 驱动统一存 NVS（"crid"/"mute"），与 launcher、
+     * C-RID 共用；静音/解除都立即对三套固件的所有提示音生效。 */
+    muted = buzzer_mute_toggle();
     cfg.mute = muted ? 1 : 0;
-    /* Both directions go through here, so muting and un-muting are both written
-     * to NVS and both survive a reboot. */
-    ui_settings_save(&cfg);
-    buzzer_enable(!muted);
     if (!muted) buzzer_play(UI_BUZZ_CHANNEL);
-    trace("MUTE %d buzz=%d\n", (int)muted, (int)(cfg.buzz != 0 && !muted));
+    trace("MUTE %d\n", (int)muted);
 }
 
 static void handle_events(const ui_button_event_t *event) {
@@ -2259,12 +2314,33 @@ void local_ui_start(void) {
      * -30/-100 defaults that a SWEEP auto-range would then walk away from. */
     apply_stored_scale();
 
+    /* 顶栏时钟：探测 PCF8563 并读一次 UTC；没接模块 / VL 置位时顶栏显示 --:--。
+     * 读完立即释放 I2C 总线/设备：SDR 只在开机读这一次，而初始化 I2C 会占住约
+     * 1.3 KB 堆；本固件的堆余量本来就紧（buzzer 任务 + UI 缓冲后只剩几 KB），
+     * 不释放会让 6144 字节栈的 UI 任务创建失败、面板一直停在 BOOTING 页。 */
+    if (crid_rtc_init() == ESP_OK) {
+        uint64_t ms = 0;
+        if (crid_rtc_read_epoch_ms(&ms)) {
+            s_rtc_epoch_ms = (int64_t)ms;
+            s_rtc_boot_us = esp_timer_get_time();
+            s_rtc_ok = true;
+        }
+    }
+    crid_rtc_deinit();
+
     buttons_init();
     buzzer_init();
-    buzzer_enable(cfg.buzz != 0 && !cfg.mute);
+    /* 全局静音与 launcher / C-RID 共用 NVS 键；旧固件的 sdr_ui/mute、buzz
+     * 设置仅在共享键首次不存在时迁移一次。 */
+    bool mute_had_key = false;
+    muted = buzzer_mute_init(&mute_had_key);
+    if (!mute_had_key && (cfg.mute || !cfg.buzz)) {
+        buzzer_mute_set(true);
+        muted = true;
+    }
+    cfg.mute = muted ? 1 : 0;
     buzzer_play(UI_BUZZ_BOOT);
 
-    muted = cfg.mute != 0;
     channel = (uint8_t)middle_index();
     scan_index = 0;
     BaseType_t created = xTaskCreate(ui_task, "local_ui", 6144, NULL, 3, NULL);

@@ -44,6 +44,15 @@ typedef enum {
  */
 esp_err_t crid_rtc_init(void);
 
+/**
+ * @brief 释放 I2C 总线 / 设备 / 互斥量资源（只读一次时间的固件用完后可调用）
+ *
+ * SDR 顶栏时钟只在开机读一次 RTC，而 SDR 的内存极紧：初始化 I2C 总线/设备会
+ * 占住 1.3 KB 堆，导致创建 UI 任务（4096 字节栈）失败、面板一直停在 BOOTING。
+ * 读完即释放，堆回到与无 RTC 时相同的水平。释放后如需再次使用要重新 init。
+ */
+void crid_rtc_deinit(void);
+
 /** @brief 芯片是否在线（crid_rtc_init() 之后有效） */
 bool crid_rtc_present(void);
 

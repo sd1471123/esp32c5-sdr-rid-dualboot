@@ -19,7 +19,7 @@
 
 #include "crid_rtc.h"
 
-#include "board.h"
+#include "sdkconfig.h"
 #include "driver/i2c_master.h"
 #include "nvs.h"
 #include "esp_log.h"
@@ -48,11 +48,21 @@ static const char *TAG = "CN_C-RID_RTC";
 #define RTC_EPOCH_MIN_MS        1672531200000ULL
 #define RTC_EPOCH_MAX_MS        4102444800000ULL
 
+/* PCF8563 接线引脚：launcher / C-RID / SDR 三套固件都用这一个驱动，所以引脚在
+ * 这里按目标直接给出（SDR 不编译 panel 组件，没有 board.h）。
+ * 数值与 common/panel/board_c5_lcd.h、board_s3.h 的 RTC_I2C_*_PIN 保持一致，
+ * 换脚时两处一起改。 */
 #ifndef RTC_I2C_SDA_PIN
-#error "RTC_I2C_SDA_PIN 未定义：请在 board_c5_lcd.h / board_s3.h 中给出 RTC 的 I2C 引脚"
+#if CONFIG_IDF_TARGET_ESP32S3
+#define RTC_I2C_SDA_PIN 15
+#define RTC_I2C_SCL_PIN 16
+#else
+#define RTC_I2C_SDA_PIN 3
+#define RTC_I2C_SCL_PIN 26
+#endif
 #endif
 #ifndef RTC_I2C_SCL_PIN
-#error "RTC_I2C_SCL_PIN 未定义：请在 board_c5_lcd.h / board_s3.h 中给出 RTC 的 I2C 引脚"
+#error "RTC_I2C_SCL_PIN 未定义：请在 common/rtc/crid_rtc.c 中给出 RTC 的 I2C 引脚"
 #endif
 
 static i2c_master_bus_handle_t s_bus;      // I2C 主机总线
@@ -280,6 +290,24 @@ esp_err_t crid_rtc_init(void) {
     uint64_t probe_ms = 0;
     (void)crid_rtc_read_epoch_ms(&probe_ms);
     return ESP_OK;
+}
+
+void crid_rtc_deinit(void) {
+    if (s_dev != NULL) {
+        i2c_master_bus_rm_device(s_dev);
+        s_dev = NULL;
+    }
+    if (s_bus != NULL) {
+        i2c_del_master_bus(s_bus);
+        s_bus = NULL;
+    }
+    if (s_lock != NULL) {
+        vSemaphoreDelete(s_lock);
+        s_lock = NULL;
+    }
+    s_present = false;
+    s_inited = false;
+    s_state = CRID_RTC_STATE_NONE;
 }
 
 bool crid_rtc_present(void) {

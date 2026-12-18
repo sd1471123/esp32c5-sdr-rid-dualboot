@@ -9,7 +9,7 @@
 
 #include "board.h"
 #include "panel_draw.h"
-#include "font7x12.h"
+#include "font5x7.h"
 #include "buttons.h"
 #include "buzzer.h"
 #include "dual_boot.h"
@@ -49,29 +49,6 @@ static crid_rx_track_t s_tracks[CRID_RX_MAX_TRACKS];
 
 /* 翻页顺序（与页面编号解耦）：状态 → 目标 → 雷达 → 历史 → 关于 → 配置 */
 static const uint8_t k_page_order[6] = {0, 1, 2, 5, 3, 4};
-
-/* 蜂鸣器静音状态独立存在 crid 命名空间里，键名 "mute"。
- * 不塞进 cfg blob：单独一个 u8 键不会牵动配置的版本/结构，读写互不影响。 */
-#define LCD_MUTE_NVS_NS  "crid"
-#define LCD_MUTE_NVS_KEY "mute"
-
-static void lcd_mute_save(bool muted) {
-    nvs_handle_t h;
-    if (nvs_open(LCD_MUTE_NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
-    if (nvs_set_u8(h, LCD_MUTE_NVS_KEY, muted ? 1 : 0) == ESP_OK) nvs_commit(h);
-    nvs_close(h);
-}
-
-static bool lcd_mute_load(void) {
-    nvs_handle_t h;
-    uint8_t v = 0;
-    bool muted = false;
-    if (nvs_open(LCD_MUTE_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
-        if (nvs_get_u8(h, LCD_MUTE_NVS_KEY, &v) == ESP_OK) muted = (v != 0);
-        nvs_close(h);
-    }
-    return muted;
-}
 
 /* ---- 配置项定义 ---- */
 typedef enum {
@@ -267,13 +244,13 @@ static const char *proto_name(uint8_t p) {
 /* ---- 渲染：整页 ---- */
 
 /* 标题栏高度。原来 34 px 占掉 240 px 屏的 1/7，改成 22 px：
- * 标题用 7x12 小字，一行就够，把纵向空间还给正文。 */
+ * 标题用经典 5x7 放大 2 倍，一行就够，把纵向空间还给正文。 */
 #define HDR_H 22
 
-/* 标题栏右上角常驻本地时间 HH:MM（7x12 单倍，5 字符宽 39px，靠右留 8px）。
- * 标题最长约 20 字符（5x7 放大 2 倍，到 x≈246），和时钟之间仍有空隙。
+/* 标题栏右上角常驻本地时间 HH:MM（经典 5x7 放大 2 倍，5 字符宽 58px，靠右留 8px）。
+ * 标题最长 17 字符（如 "C-RID  RX TARGETS"，到 x≈210），和静音图标/时钟之间仍有空隙。
  * 时间来自 crid_time（上电由 RTC 恢复 / 网页授时校准），按 UTC+8 显示。 */
-#define CLOCK_W (5 * (FONT7X12_W + 1) - 1)
+#define CLOCK_W (5 * ((FONT5X7_W + 1) * 2) - 2)
 #define CLOCK_X (PANEL_W - 8 - CLOCK_W)
 static char s_clock_str[8];   /* 上次画到屏上的字符串，没变就不重画 */
 
@@ -285,8 +262,27 @@ static void clock_paint(bool force) {
     if (!force && strcmp(buf, s_clock_str) == 0) return;
     snprintf(s_clock_str, sizeof(s_clock_str), "%s", buf);
     panel_rect(CLOCK_X, 0, PANEL_W - CLOCK_X, HDR_H - 1, COL_PANEL);
-    panel_text(CLOCK_X, (HDR_H - FONT7X12_H) / 2, buf,
-               ok ? COL_TEXT : COL_DIM, COL_PANEL, true, 1);
+    panel_text(CLOCK_X, (HDR_H - FONT5X7_H * 2) / 2, buf,
+               ok ? COL_TEXT : COL_DIM, COL_PANEL, false, 2);
+}
+
+/* 静音图标：小喇叭 + 叉号，放在标题栏时钟左侧（离时钟 8 px，垂直居中）。
+ * 静音是全局状态，画在每页共用的标题栏里，任意页面都能一眼看到。 */
+#define MUTE_ICON_W 10
+#define MUTE_ICON_X (CLOCK_X - 8 - MUTE_ICON_W)
+
+static void mute_icon_paint(void) {
+    /* 先清掉图标区（不碰标题栏最底下那条强调色分隔线）；没静音就到此为止。 */
+    panel_rect(MUTE_ICON_X - 2, 0, MUTE_ICON_W + 4, HDR_H - 1, COL_PANEL);
+    if (!s_muted) return;
+    const unsigned x = MUTE_ICON_X;
+    const unsigned cy = HDR_H / 2;
+    panel_rect(x, cy - 1, 3, 3, COL_AMBER);        /* 喇叭主体 */
+    panel_rect(x + 2, cy - 3, 2, 7, COL_AMBER);    /* 喇叭口 */
+    for (unsigned i = 0; i < 4; i++) {             /* 叉号：两条对角线 */
+        panel_rect(x + 6 + i, cy - 2 + i, 1, 1, COL_AMBER);
+        panel_rect(x + 9 - i, cy - 2 + i, 1, 1, COL_AMBER);
+    }
 }
 
 static void render_header(const char *title, uint16_t accent) {
@@ -295,8 +291,9 @@ static void render_header(const char *title, uint16_t accent) {
     panel_text(8, 4, title, accent, COL_PANEL, false, 2);
     /* 右上角不再常驻 B%：最小号灰字在 320 宽标题上会和长标题重叠、看不清。
      * 背光档位改到「关于页」用大字显示；切换时明暗变化 + 蜂鸣即是反馈。
-     * 右上角现在改放时间，标题画完紧接着补时钟（整条标题栏刚清过，强制重画）。 */
+     * 右上角现在放时间，时间左侧放静音图标；标题画完紧接着补上（整条标题栏刚清过，强制重画）。 */
     clock_paint(true);
+    mute_icon_paint();
 }
 
 /* ---- 通用「标签固定 + 只刷数值」行 ----
@@ -1091,11 +1088,12 @@ static uint16_t s_radar_auto = 500;  /* 自动量程当前档：带滞回，避�
 
 /* 量程记忆：和静音一样，在 crid 命名空间里单独放一个字节键，不牵动配置 blob。
  * 只在用户按 B/M 切档时写一次，NVS 磨损可以忽略。 */
+#define LCD_NVS_NS        "crid"
 #define LCD_RADAR_NVS_KEY "radar"
 
 static void radar_rng_save(uint8_t v) {
     nvs_handle_t h;
-    if (nvs_open(LCD_MUTE_NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_open(LCD_NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
     if (nvs_set_u8(h, LCD_RADAR_NVS_KEY, v) == ESP_OK) nvs_commit(h);
     nvs_close(h);
 }
@@ -1103,7 +1101,7 @@ static void radar_rng_save(uint8_t v) {
 static uint8_t radar_rng_load(void) {
     nvs_handle_t h;
     uint8_t v = 0;
-    if (nvs_open(LCD_MUTE_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+    if (nvs_open(LCD_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
         if (nvs_get_u8(h, LCD_RADAR_NVS_KEY, &v) != ESP_OK || v > 5) v = 0;
         nvs_close(h);
     }
@@ -1447,18 +1445,27 @@ static void lcd_task(void *arg) {
         int step = dir_r ? 1 : -1;
 
         if (ev.chord_mute) {
-            s_muted = !s_muted;
-            buzzer_enable(!s_muted);
-            lcd_mute_save(s_muted);   /* 记住静音档，下次开机延续 */
-            buzzer_play(UI_BUZZ_BAND);
+            /* 全局静音：状态由 buzzer 驱动统一存 NVS，launcher / SDR 共用同一键，
+             * 切换后立即对所有界面生效（包括正在响的提示音）。 */
+            s_muted = buzzer_mute_toggle();
+            mute_icon_paint();        /* 标题栏静音图标立刻跟着变（静音时蜂鸣听不到反馈） */
+            buzzer_play(UI_BUZZ_BAND); /* 静音时被驱动丢弃，解除静音时响一声 */
         }
 
-        /* R + 方向键 = 切背光（100% <-> 10%） */
+        /* R + 方向键 = 调背光：右键逐档变亮、左键逐档变暗（0% / 10% / 100%），
+         * 到头就停住，不循环。逐档比较是因为 10 非零、0 也是合法档位。
+         * 0% 时背光全关、屏全黑，但按键不依赖屏幕，按右方向键即可回到可见档。 */
         if (dir && ev.dir_mod == 3 && ev.short_press) {
-            /* Toggle between the two presets. Testing the value (not truthiness)
-             * matters: 10 is non-zero, so `s_bright ? 10 : 100` can never leave
-             * the dim state once entered. */
-            s_bright = (s_bright == 100) ? 10 : 100;
+            static const uint8_t k_bright[] = {0, 10, 100};
+            const int n = (int)(sizeof(k_bright) / sizeof(k_bright[0]));
+            int idx = 0;
+            for (int i = 0; i < n; i++) {
+                if (k_bright[i] == s_bright) idx = i;
+            }
+            int next = idx + step;
+            if (next < 0) next = 0;
+            if (next >= n) next = n - 1;
+            s_bright = k_bright[next];
             panel_backlight(s_bright);
             buzzer_play(UI_BUZZ_MODE);
             /* 关于页会显示 LIGHT 档位：正在看那页就立刻刷这一行，其它页不用动屏 */
@@ -1693,9 +1700,8 @@ void crid_lcd_start(cn_crid_config_t *config) {
      * panel would stay dark. */
     panel_backlight(s_bright);
 
-    /* 恢复上次的蜂鸣器静音状态，让开机延续关机前的选择。 */
-    s_muted = lcd_mute_load();
-    buzzer_enable(!s_muted);
+    /* 恢复全局静音状态（与 launcher / SDR 共用 NVS 键），开机即生效。 */
+    s_muted = buzzer_mute_init(NULL);
 
     /* 恢复上次的雷达量程档位（0=自动）；从未设置过就是自动。 */
     s_radar_rng = radar_rng_load();

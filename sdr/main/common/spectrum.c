@@ -27,10 +27,13 @@
 #else
 #define SPEC_STORAGE
 #endif
-/* fft_data and the twiddle table live on the heap: the ESP32-C5 RF dump
- * window at 0x40820000 leaves no room for them in static BSS. */
+/* fft_data, the twiddle table and the Hann window table live on the heap:
+ * the ESP32-C5 RF dump window at 0x40820000 leaves no room for them in static
+ * BSS (window alone is 4 KiB, and with the RTC/clock pulls in SDR it pushed
+ * .bss past the guard). All three are allocated together in spectrum_alloc();
+ * every use of window happens after spectrum_fft_init()/spectrum_workspace(). */
 static int16_t *fft_data;
-static int16_t window[MAX_FFT] SPEC_STORAGE;
+static int16_t *window;
 /* Same workspace size for both detectors. Max-hold never needs floats;
  * mean accumulation retains fractional precision without extra SRAM. */
 static union {
@@ -44,7 +47,7 @@ static int16_t clamp16(int32_t v);
 static bool spectrum_alloc(void);
 spectrum_workspace_t spectrum_workspace(void) {
     setup_n = 0;
-    if (!spectrum_alloc()) return (spectrum_workspace_t){NULL, window, powers.mean, frame};
+    if (!spectrum_alloc()) return (spectrum_workspace_t){NULL, NULL, powers.mean, frame};
     return (spectrum_workspace_t){fft_data, window, powers.mean, frame};
 }
 
@@ -55,7 +58,9 @@ static bool spectrum_alloc(void) {
         fft_data = heap_caps_aligned_alloc(16, sizeof(int16_t) * 2 * MAX_FFT, MALLOC_CAP_8BIT);
     if (!twiddles)
         twiddles = heap_caps_aligned_alloc(16, sizeof(int16_t) * MAX_FFT, MALLOC_CAP_8BIT);
-    return fft_data && twiddles;
+    if (!window)
+        window = heap_caps_aligned_alloc(16, sizeof(int16_t) * MAX_FFT, MALLOC_CAP_8BIT);
+    return fft_data && twiddles && window;
 }
 
 bool spectrum_fft_init(void) {
