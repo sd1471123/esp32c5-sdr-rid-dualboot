@@ -338,7 +338,7 @@ C-RID 接收模式下，每个 1 秒刷新周期内只要解码到**新报文**�
 
 ```bash
 python -m esptool --chip esp32c5 -p COM5 -b 460800 \
-    write_flash 0x0 esp32c5-sdr-rid-dualboot-v0.0.6-full-16mb.bin
+    write_flash 0x0 esp32c5-sdr-rid-dualboot-v1.0.0-full-16mb.bin
 ```
 
 同一页的 `...-parts.zip` 里是分体 bin 和一张 `FLASH.txt` 地址表，只想更新 C-RID 或想保留 NVS 设置时用；`SHA256SUMS.txt` 是校验和。
@@ -350,7 +350,7 @@ python -m esptool --chip esp32c5 -p COM5 -b 460800 \
 # Git Bash：先设好 IDF_PATH / IDF_PYTHON_ENV_PATH，或先 source ESP-IDF 的 export.sh
 bash tools/build_all.sh
 bash tools/flash_all.sh -p COM6          # 整片烧录，会清 NVS
-python tools/package_release.py --version v0.0.6   # 出发布包：整片镜像 + 分体 zip + 校验和
+python tools/package_release.py --version v1.0.0   # 出发布包：整片镜像 + 分体 zip + 校验和
 ```
 
 PowerShell：
@@ -404,6 +404,19 @@ S3 分支属于实验性，未做发布承诺。
 - 根目录 CMake 增加 `../common/panel` 与 `../common/dualboot` 组件。
 
 ## 版本历史
+
+### v1.0.0 — 本地时钟 / 接收声光提示 / 经典 5×7 界面
+
+- **PCF8563T 外部 RTC（可选）**：C5 用 GPIO3/26、S3 用 GPIO15/16；launcher / SDR / C-RID 三套固件上电读取，开机菜单右上、SDR 顶栏第一行右侧、C-RID 标题栏显示本地时间 `HH:MM`（未接 RTC 显示 `--:--`）；C-RID 网页授时同时写回 RTC 并保存手机时区偏移。
+- **C-RID 接收声光提示**：接收模式下每个 1 秒刷新周期内只要解码到新报文，就按最近 2 秒内仍在刷新的目标数提示——1 架响 1 声、2 架 2 声、3 架及以上响 3 声；板载 WS2812 同步闪相同次数（绿色，每声/每下 60 ms）。网页「**声光提示（收到无人机信号）**」卡片（仅接收模式显示）可分别开关蜂鸣器 / LED 并从下拉列表选择针脚（`不驱动（-1）` 或本芯片可用 GPIO，排除 Flash/PSRAM、USB、UART0、strapping 等保留脚，标注板载默认 / 屏幕 / 按键 / RTC / BOOT 占用）；蜂鸣器开关与三套固件共用的**全局静音**双向同步；保存热生效并写入 NVS（配置升 v7，旧存档自动迁移）。
+- **带屏自动关 LED**：launcher 用屏幕菜单（按面板 `←` / `→` / `B` / `M` 键）选定固件时往共享 NVS（`dualboot/panel`）写有屏标记，C-RID 启动读到后自动关闭 LED 提示并保存；开机按 BOOT 键的无屏选择流程不触发，LED 保持开启。
+- **全局静音**：三套固件共用同一状态（NVS `crid/mute`），任意界面按 `← + →` 或在 C-RID 网页关闭蜂鸣器后，三套固件与所有提示音统一静音；静音时 C-RID 标题栏时钟左侧、开机菜单、SDR 顶栏显示静音图标。
+- **字体与界面统一**：三套固件全部改用经典 5×7 字体（含时钟、`16MB` 标识、卡片标题、SDR 顶栏与选择固件时一闪而过的 BOOTING 过渡页），不再使用 7×12 字体。
+- **亮度与按键**：预设改为 `100% / 10% / 0%`；`R + ←/→` 改为左暗右亮并在端点停住，不再循环。
+- **开机菜单 / C-RID 顶栏**：开机菜单时钟移到右上角、`16MB` 移到右下角；C-RID 顶栏时钟 5×7×2 居右并带静音图标。
+- **SDR 本地 UI**：顶栏改双行 5×7 单倍显示，加入本地时钟与静音图标；信号活动率所有持续高占用条统一标红（此前仅首个告警源）；修复选择 SDR 后卡在 BOOTING 页的问题（启动读完 RTC 后释放 I2C 占用、缩小前景文字缓冲）；FFT 窗函数表改为启动时堆分配，避免 C5 SRAM 保护段溢出；新增信道占用统计、30 秒 ALERT 横幅、FPV 抗突发推荐（v0.0.7）。
+- **ESP32-S3 支持**：launcher 与 C-RID 可用 `set-target esp32s3` 编译，板级引脚集中在 `board.h`；S3 上 BOOT 与面板 LEFT 同脚时优先无屏选择；SDR 启动后交还 launcher 并把可调范围收到 2800 MHz。
+- **兼容性**：分区表、BLE / HTTPS 接口、ridlog 记录格式（64 B/条）均未变，可直接覆盖升级；C-RID 旧配置（v1~v6）自动沿用默认声光设置。
 
 ### v0.0.6 — TFT 历史记录页 + 内置网页切换高德地图
 
